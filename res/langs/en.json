@@ -106,15 +106,32 @@
   "clearPlaylistConfirm": "Are you sure you want to clear the playlist?",
   "shufflePlaylistConfirm": "Are you sure you want to shuffle the playlist?",
   "lockPlaylistConfirm": "Are you sure you want to lock the playlist?",
-
   "yes": "Yes",
   "no": "No",
   "on": "On",
   "off": "Off",
-
   "areYouSure": "Are you sure?",
   "dataWillBeLost": "The data will be lost.",
-
   "setupTitle": "Welcome to Dohee Cinema!",
-  "registerAdmin": "Register as Admin"
+  "registerAdmin": "Register as Admin",
+  "cmdHelp": "Show introduction message",
+  "cmdClear": "Clear the chat history",
+  "cmdBan": "`/ban <name> <time>` - Ban a user",
+  "cmdUnban": "`/unban <name>` - Unban a user",
+  "cmdKick": "`/kick <name>` - Kick a user",
+  "cmdAd": "Skip a sponsored segment in the video",
+  "cmdVolume": "`/volume <0-3>` - Set the player volume",
+  "cmdDump": "Dump the current server state to a file",
+  "cmdCrash": "Simulate a server crash",
+  "cmdFb": "Rewind to the last remembered time (before a seek or skip)",
+  "player": "Player",
+  "pageFullscreen": "Page Fullscreen",
+  "fullscreenActionTouch": "Long-tap Fullscreen",
+  "fullscreenActionDesktop": "Right-click Fullscreen",
+  "pausedBy": "(Paused by $NAME)",
+  "server": "Server",
+  "disableVideoSync": "Disable video synchronization",
+  "enableVideoSync": "Enable video synchronization",
+  "skipVoteInitiated": "Skip vote started",
+  "cmdGiveup": "`/giveup <name>` - Transfer leadership to another user"
 }

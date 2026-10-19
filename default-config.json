@@ -13,6 +13,7 @@
   "localAdmins": true,
   "allowProxyIps": true,
   "localNetworkOnly": false,
+  "enableCORS": false,
   "sslKeyPemPath": "",
   "sslCertPemPath": "",
   "templateUrl": "YouTube Playlist URL here",
