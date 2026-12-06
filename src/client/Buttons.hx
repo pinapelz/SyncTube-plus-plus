@@ -1,5 +1,6 @@
 package client;
 
+import Types.PlayerType;
 import client.Main.getEl;
 import haxe.Timer;
 import js.Browser.document;
@@ -463,6 +464,19 @@ class Buttons {
 			if (isElementEditable(target)) return;
 			final key:KeyCode = cast e.keyCode;
 			if (key == Backspace) e.preventDefault();
+			if ((key == Left || key == Right) && !e.altKey && !e.ctrlKey && !e.metaKey) {
+				if (target != null && target.tagName == "VIDEO") return;
+				if (player.getPlayerType() != RawType || !player.isVideoLoaded()) return;
+				final step = e.shiftKey ? 10.0 : 5.0;
+				final delta = key == Left ? -step : step;
+				final duration = player.getDuration();
+				var time = player.getTime() + delta;
+				if (time < 0) time = 0;
+				if (duration > 0 && time > duration) time = duration;
+				player.setTime(time, false);
+				e.preventDefault();
+				return;
+			}
 			if (!e.altKey) return;
 			switch (key) {
 				case R:
