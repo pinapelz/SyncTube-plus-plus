@@ -1,6 +1,7 @@
 package client;
 
 import Client.ClientData;
+import client.ClientSettings.ChatOverlayMode;
 import Types.Config;
 import Types.GetTimeEvent;
 import Types.Permission;
@@ -27,7 +28,7 @@ import js.html.WebSocket;
 
 class Main {
 	public static var instance(default, null):Main;
-	static inline var SETTINGS_VERSION = 7;
+	static inline var SETTINGS_VERSION = 8;
 	static inline var MAX_CHAT_MESSAGES = 200;
 
 	public final settings:ClientSettings;
@@ -41,6 +42,7 @@ class Main {
 	public var showingServerPause(default, null) = false;
 	public var hasSeenSkipVote = false;
 	public var chatInput:ChatInput;
+	public var danmaku(default, null):Danmaku;
 
 	var skipVoteCount = 0;
 	var skipVoteRequired = 0;
@@ -100,11 +102,14 @@ class Main {
 			pageFullscreen: false,
 			fullscreenAction: Utils.isTouch(),
 			showHintList: true,
+			chatOverlay: Flying,
 			checkboxes: [],
 			checkedCache: [],
 		}
 		Settings.init(defaults, settingsPatcher);
 		settings = Settings.read();
+		danmaku = new Danmaku();
+		danmaku.setMode(settings.chatOverlay);
 
 		initListeners();
 		onTimeGet = new Timer(settings.synchThreshold * 1000);
@@ -154,6 +159,9 @@ class Main {
 				final data:ClientSettings = data;
 				data.pageFullscreen = false;
 				data.fullscreenAction = Utils.isTouch();
+			case 7:
+				final data:ClientSettings = data;
+				data.chatOverlay = Flying;
 			case SETTINGS_VERSION, _:
 				throw 'skipped version $version';
 		}
@@ -639,6 +647,8 @@ class Main {
 				ws.close();
 			case Message:
 				addMessage(data.message.clientName, data.message.text);
+				final name = data.message.clientName;
+				danmaku.add(name, formatMessageText(data.message.text), name == personal.name);
 
 			case ServerMessage:
 				final id = data.serverMessage.textId;
@@ -1183,6 +1193,15 @@ class Main {
 		return Date.fromTime(localTime).toString();
 	}
 
+	/** Escapes message text and applies chat filters (emotes included). **/
+	function formatMessageText(text:String):String {
+		text = text.htmlEscape();
+		for (filter in filters) {
+			text = filter.regex.replace(text, filter.replace);
+		}
+		return text;
+	}
+
 	function addMessage(name:String, text:String, ?date:String):Void {
 		final userDiv = document.createDivElement();
 		userDiv.className = 'chat-msg-$name';
@@ -1204,12 +1223,7 @@ class Main {
 
 		final textDiv = document.createDivElement();
 		textDiv.className = "text";
-		text = text.htmlEscape();
-
-		for (filter in filters) {
-			text = filter.regex.replace(text, filter.replace);
-		}
-		textDiv.innerHTML = text;
+		textDiv.innerHTML = formatMessageText(text);
 		final inChatEnd = isInChatEnd();
 
 		if (inChatEnd) { // scroll chat to end after images loaded

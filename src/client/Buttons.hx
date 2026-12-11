@@ -1,6 +1,7 @@
 package client;
 
 import Types.PlayerType;
+import client.ClientSettings.ChatOverlayMode;
 import client.Main.getEl;
 import haxe.Timer;
 import js.Browser.document;
@@ -415,6 +416,19 @@ class Buttons {
 			updateFullscreenActionBtn();
 		}
 
+		final danmakuBtn = getEl("#danmakuBtn");
+		danmakuBtn.onclick = e -> {
+			settings.chatOverlay = switch settings.chatOverlay {
+				case Flying: TopLeft;
+				case TopLeft: Off;
+				case Off: Flying;
+			}
+			Settings.write(settings);
+			main.danmaku.setMode(settings.chatOverlay);
+			updateDanmakuBtn();
+		}
+		updateDanmakuBtn();
+
 		document.body.addEventListener("click", e -> {
 			if (!settings.pageFullscreen) return;
 			if (Utils.hasFullscreen()) return;
@@ -536,6 +550,16 @@ class Buttons {
 			switchEl = btn.querySelector(".toggle-switch");
 		}
 		switchEl.classList.toggle("on", settings.pageFullscreen);
+	}
+
+	static function updateDanmakuBtn():Void {
+		final btn = getEl("#danmakuBtn");
+		final mode = switch settings.chatOverlay {
+			case Flying: Lang.get("chatOverlayFlying");
+			case TopLeft: Lang.get("chatOverlayTopLeft");
+			case Off: Lang.get("chatOverlayOff");
+		}
+		btn.innerHTML = '<span>${Lang.get("chatOverlay")}</span><span class="option-value">$mode</span>';
 	}
 
 	static function updateFullscreenActionBtn():Void {

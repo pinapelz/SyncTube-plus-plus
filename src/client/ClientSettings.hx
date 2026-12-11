@@ -17,6 +17,15 @@ typedef ClientSettings = {
 	var pageFullscreen:Bool;
 	var fullscreenAction:Bool;
 	var showHintList:Bool;
+	var chatOverlay:ChatOverlayMode;
 	var checkboxes:Array<{id:String, checked:Null<Bool>}>;
 	var checkedCache:Array<PlayerType>;
+}
+
+enum abstract ChatOverlayMode(String) {
+	/** Flying comments across the video. **/
+	var Flying = "flying";
+	/** Syncplay-like messages with usernames in the top-left corner. **/
+	var TopLeft = "topleft";
+	var Off = "off";
 }

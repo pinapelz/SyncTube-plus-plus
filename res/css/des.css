@@ -528,6 +528,93 @@ header h4 {
 
 #ytapiplayer {
   display: flex;
+  position: relative;
+}
+
+/* Danmaku (flying comments) */
+
+#danmaku-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5;
+  container-type: size;
+}
+
+.danmaku-item {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.2em;
+  /* scales with player height; keep line-height in sync with Danmaku.LINE_HEIGHT */
+  font-size: clamp(16px, 5cqh, 36px);
+  height: 1.6em;
+  line-height: 1.6em;
+  white-space: nowrap;
+  font-weight: 700;
+  color: #fff;
+  text-shadow:
+    -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000,
+    0 0 4px rgba(0, 0, 0, 0.8);
+  will-change: transform;
+}
+
+.danmaku-item.danmaku-self {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 1px;
+  border-radius: 4px;
+  padding: 0 0.25em;
+}
+
+/* Syncplay-like top-left chat overlay */
+
+#chat-overlay-list {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.75rem;
+  max-width: 60%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15em;
+  font-size: clamp(13px, 3.2cqh, 22px);
+  line-height: 1.35;
+  color: #fff;
+  text-shadow:
+    -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000,
+    0 0 4px rgba(0, 0, 0, 0.8);
+}
+
+.overlay-msg {
+  overflow-wrap: anywhere;
+}
+
+.overlay-name {
+  margin-right: 0.35em;
+  color: #ffd75e;
+}
+
+.overlay-self .overlay-name {
+  color: #7fd4ff;
+}
+
+.overlay-msg .channel-emote {
+  height: 1.6em;
+  width: auto;
+  max-width: 6em;
+  max-height: 1.6em;
+  vertical-align: middle;
+}
+
+.danmaku-item .channel-emote {
+  height: 1.5em;
+  width: auto;
+  max-width: 6em;
+  max-height: 1.5em;
+  object-fit: contain;
+  vertical-align: middle;
 }
 
 @media only screen and (orientation: landscape) {
@@ -1001,6 +1088,16 @@ footer#footer {
 
 .toggle-switch.on::after {
   transform: translateX(20px);
+}
+
+.option-value {
+  margin-left: 1rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.5rem;
+  background-color: var(--midground);
+  color: var(--accent);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 #optionsPanel {
