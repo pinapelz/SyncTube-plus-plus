@@ -28,7 +28,7 @@ import js.html.WebSocket;
 
 class Main {
 	public static var instance(default, null):Main;
-	static inline var SETTINGS_VERSION = 8;
+	static inline var SETTINGS_VERSION = 9;
 	static inline var MAX_CHAT_MESSAGES = 200;
 
 	public final settings:ClientSettings;
@@ -159,7 +159,7 @@ class Main {
 				final data:ClientSettings = data;
 				data.pageFullscreen = false;
 				data.fullscreenAction = Utils.isTouch();
-			case 7:
+			case 7, 8:
 				final data:ClientSettings = data;
 				data.chatOverlay = Flying;
 			case SETTINGS_VERSION, _:

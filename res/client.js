@@ -2097,7 +2097,7 @@ var client_Main = function() {
 	if(this.host == "") {
 		this.host = "localhost";
 	}
-	client_Settings.init({ version : 8, uuid : null, name : "", hash : "", chatSize : 300, synchThreshold : 1, isSwapped : false, isUserListHidden : true, latestLinks : [], latestSubs : [], hotkeysEnabled : true, pageFullscreen : false, fullscreenAction : client_Utils.isTouch(), showHintList : true, chatOverlay : "flying", checkboxes : [], checkedCache : []},$bind(this,this.settingsPatcher));
+	client_Settings.init({ version : 9, uuid : null, name : "", hash : "", chatSize : 300, synchThreshold : 1, isSwapped : false, isUserListHidden : true, latestLinks : [], latestSubs : [], hotkeysEnabled : true, pageFullscreen : false, fullscreenAction : client_Utils.isTouch(), showHintList : true, chatOverlay : "flying", checkboxes : [], checkedCache : []},$bind(this,this.settingsPatcher));
 	this.settings = client_Settings.read();
 	this.danmaku = new client_Danmaku();
 	this.danmaku.setMode(this.settings.chatOverlay);
@@ -2178,10 +2178,10 @@ client_Main.prototype = {
 			data1.pageFullscreen = false;
 			data1.fullscreenAction = client_Utils.isTouch();
 			break;
-		case 7:
+		case 7:case 8:
 			data.chatOverlay = "flying";
 			break;
-		case 8:
+		case 9:
 			throw haxe_Exception.thrown("skipped version " + version);
 		default:
 			throw haxe_Exception.thrown("skipped version " + version);
