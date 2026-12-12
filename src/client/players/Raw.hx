@@ -47,6 +47,8 @@ class Raw implements IPlayer {
 	var noAudioHintUrl:Null<String>;
 	/** Item urls this client asked to play through `/proxy`. **/
 	final proxyAskedUrls:Array<String> = [];
+	/** `currentTime` from last `timeupdate`, so `seeking` handler knows the jump distance. **/
+	var lastTimeUpdate = 0.0;
 
 	public function new(main:Main, player:Player) {
 		this.main = main;
@@ -225,6 +227,7 @@ class Raw implements IPlayer {
 		// we need to fully reset element if we had audio handling
 		if (audioCtx != null) removeVideo();
 		loadedItem = item;
+		lastTimeUpdate = 0;
 		// engine owns video.src, so it should be detached before any src change
 		destroyEngine();
 		if (video != null) {
@@ -251,6 +254,7 @@ class Raw implements IPlayer {
 			video.onratechange = player.onRateChange;
 			video.onerror = onVideoError;
 			video.addEventListener("timeupdate", checkNoAudio);
+			video.addEventListener("timeupdate", () -> lastTimeUpdate = video.currentTime);
 			if (!main.isAutoplayAllowed()) video.muted = true;
 			playerEl.appendChild(video);
 		}
@@ -445,6 +449,22 @@ class Raw implements IPlayer {
 
 	public function isCompatActive():Bool {
 		return engine != null;
+	}
+
+	/**
+		Playsvideo (hls.js inside) moves `currentTime` by itself to skip
+		small buffer holes or to nudge stalled playback.
+		Such seeks should not be synced as user seeks.
+	**/
+	public function isCompatNudgeSeek():Bool {
+		if (engine == null || video == null) return false;
+		return Math.abs(video.currentTime - lastTimeUpdate) < 1;
+	}
+
+	/** Compat player is seeking or waits for segment fetching/transcoding. **/
+	public function isCompatBuffering():Bool {
+		if (engine == null || video == null) return false;
+		return video.seeking || video.readyState < js.html.MediaElement.HAVE_FUTURE_DATA;
 	}
 
 	/** Replaces subtitle tracks of current video with `item.subs`. **/

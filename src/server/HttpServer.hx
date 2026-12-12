@@ -186,7 +186,10 @@ class HttpServer {
 		}
 
 		if (url.pathname == "/proxy") {
-			if (!proxyUrl(req, res)) res.end('Proxy error: ${req.url}');
+			if (!proxyUrl(req, res)) {
+				res.statusCode = 400;
+				res.end('Proxy error: ${req.url}');
+			}
 			return;
 		}
 
@@ -563,36 +566,41 @@ class HttpServer {
 
 	function proxyUrl(req:IncomingMessage, res:ServerResponse):Bool {
 		final url = req.url.replace("/proxy?url=", "");
-		final proxy = proxyRequest(url, req, res, proxyRes -> {
-			final redirectUrl = proxyRes.headers["location"] ?? return false;
-			final proxy2 = proxyRequest(redirectUrl, req, res, proxyRes -> false);
-			if (proxy2 == null) {
-				if (!res.headersSent) {
-					res.end('Proxy error: multiple redirects for url $redirectUrl');
-				}
-				return true;
-			}
-			req.pipe(proxy2);
-			req.on("error", () -> proxy2.destroy());
-			return true;
-		});
+		final proxy = proxyRequest(url, req, res, MAX_PROXY_REDIRECTS);
 		if (proxy == null) return false;
 		req.pipe(proxy);
 		req.on("error", () -> proxy.destroy());
 		return true;
 	}
 
+	static inline var MAX_PROXY_REDIRECTS = 5;
+	/** Upstream must send response headers in this time (body may idle while client reads slowly). **/
+	static inline var PROXY_HEADERS_TIMEOUT = 30000;
+
+	function proxyError(res:ServerResponse, msg:String):Void {
+		if (res.headersSent) {
+			// abort, so client sees broken response and retries instead of waiting forever
+			res.destroy();
+			return;
+		}
+		res.statusCode = 502;
+		res.setHeader("content-type", "text/plain");
+		res.end(msg);
+	}
+
 	function proxyRequest(
 		url:String,
 		req:IncomingMessage,
 		res:ServerResponse,
-		cancelProxyRequest:(proxyRes:IncomingMessage) -> Bool
+		redirectsLeft:Int,
+		?baseUrl:URL
 	):Null<ClientRequest> {
 		final url = try {
-			new URL(safeDecodeURI(url));
+			baseUrl == null ? new URL(safeDecodeURI(url)) : new URL(url, baseUrl);
 		} catch (e) {
 			return null;
 		}
+		if (url.protocol != "http:" && url.protocol != "https:") return null;
 		if (url.host == req.headers["host"]) return null;
 		// forward range for seeking in remote media
 		final headers = new haxe.DynamicAccess<EitherType<String, Array<String>>>();
@@ -605,30 +613,44 @@ class HttpServer {
 			method: req.method,
 			headers: headers
 		};
-		req.headers["referer"] = url.toString();
-		req.headers["host"] = url.hostname;
 
 		final request = url.protocol == "https:" ? Https.request : Http.request;
-		final proxy = request(options, proxyRes -> {
-			if (cancelProxyRequest(proxyRes)) {
+		var proxy:ClientRequest = null;
+		proxy = request(options, proxyRes -> {
+			proxy.setTimeout(0);
+			if (res.destroyed) {
 				proxyRes.destroy();
 				return;
 			}
+			final location:Null<String> = proxyRes.headers["location"];
+			final isRedirect = proxyRes.statusCode >= 300 && proxyRes.statusCode < 400;
+			if (isRedirect && location != null) {
+				proxyRes.resume(); // discard redirect body
+				final proxy2 = redirectsLeft > 0 ? proxyRequest(location, req, res, redirectsLeft - 1, url) : null;
+				if (proxy2 == null) {
+					proxyError(res, 'Proxy error: too many or invalid redirects for url ${url.href}');
+					return;
+				}
+				proxy2.end();
+				return;
+			}
 			proxyRes.headers["content-type"] = "application/octet-stream";
+			// hop-by-hop headers of upstream connection
+			proxyRes.headers.remove("connection");
+			proxyRes.headers.remove("keep-alive");
 			res.writeHead(proxyRes.statusCode, proxyRes.headers);
 			proxyRes.pipe(res);
-
-			// clean up when response ends
-			proxyRes.on("end", () -> {
-				if (!res.writableEnded) res.end();
+			// upstream connection broke mid-body: abort client response too
+			proxyRes.on("close", () -> {
+				if (!proxyRes.complete) res.destroy();
 			});
 		});
-
+		proxy.setTimeout(PROXY_HEADERS_TIMEOUT, _ -> {
+			proxy.destroy(new js.lib.Error("upstream timeout"));
+		});
 		proxy.on("error", err -> {
 			proxy.destroy();
-			if (!res.headersSent) {
-				res.end('Proxy error: ${url.href}');
-			}
+			proxyError(res, 'Proxy error: ${url.href}');
 		});
 		// clean up when client disconnects (seeking/abort)
 		res.on("close", () -> {

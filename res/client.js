@@ -2841,6 +2841,57 @@ client_Main.prototype = {
 		}
 		return data;
 	}
+	,syncCompatPlayer: function(state) {
+		var synchThreshold = this.settings.synchThreshold;
+		var newTime = state.time;
+		var time = this.player.getTime();
+		var rate = state.rate;
+		if(this.player.getDuration() <= time + synchThreshold) {
+			if(this.player.getPlaybackRate() != rate) {
+				this.player.setPlaybackRate(rate);
+			}
+			return;
+		}
+		if(this.player.isPaused()) {
+			if(!state.paused) {
+				this.player.play();
+			}
+		} else if(state.paused) {
+			this.player.pause();
+		}
+		this.player.setPauseIndicator(state.paused);
+		if(state.paused) {
+			if(this.player.getPlaybackRate() != rate) {
+				this.player.setPlaybackRate(rate);
+			}
+			if(Math.abs(time - newTime) >= synchThreshold) {
+				this.player.setTime(newTime);
+			}
+			return;
+		}
+		if(this.player.isCompatBuffering()) {
+			if(this.player.getPlaybackRate() != rate) {
+				this.player.setPlaybackRate(rate);
+			}
+			return;
+		}
+		var drift = newTime - time;
+		var absDrift = Math.abs(drift);
+		if(absDrift >= Math.max(synchThreshold,4)) {
+			if(this.player.getPlaybackRate() != rate) {
+				this.player.setPlaybackRate(rate);
+			}
+			this.player.setTime(newTime + 0.5);
+			return;
+		}
+		if(absDrift >= Math.min(0.5,synchThreshold / 2)) {
+			var speedUp = absDrift >= 1.5 ? 0.1 : 0.05;
+			rate *= drift > 0 ? 1 + speedUp : 1 - speedUp;
+		}
+		if(this.player.getPlaybackRate() != rate) {
+			this.player.setPlaybackRate(rate);
+		}
+	}
 	,requestTime: function() {
 		if(!this.isSyncActive) {
 			return;
@@ -3257,7 +3308,7 @@ client_Main.prototype = {
 		var data = JSON.parse(e.data);
 		if(this.config != null && this.config.isVerbose) {
 			var t = data.type;
-			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 636, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
+			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 686, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
 		}
 		client_JsApi.fireEvents(data);
 		switch(data.type) {
@@ -3306,7 +3357,8 @@ client_Main.prototype = {
 			this.lastState.rate = data.getTime.rate;
 			this.updateLastStateTime();
 			this.updatePauseState(data.getTime.paused,data.getTime.pausedByServer);
-			if(this.player.getPlaybackRate() != data.getTime.rate) {
+			var isCompatViewer = (this.personal.group & 4) == 0 && this.player.isCompatActive();
+			if(!isCompatViewer && this.player.getPlaybackRate() != data.getTime.rate) {
 				this.player.setPlaybackRate(data.getTime.rate);
 			}
 			var synchThreshold = this.settings.synchThreshold;
@@ -3316,11 +3368,22 @@ client_Main.prototype = {
 				if(Math.abs(time - newTime) < synchThreshold) {
 					return;
 				}
+				if(this.player.isCompatActive()) {
+					if(this.player.isCompatBuffering()) {
+						return;
+					}
+					this.send({ type : "SetTime", setTime : { time : time}});
+					return;
+				}
 				this.player.setTime(time,false);
 				return;
 			}
 			if(this.player.isVideoLoaded()) {
 				this.forceSyncNextTick = false;
+			}
+			if(isCompatViewer) {
+				this.syncCompatPlayer(data.getTime);
+				return;
 			}
 			if(this.player.getDuration() <= this.player.getTime() + synchThreshold) {
 				return;
@@ -5074,6 +5137,9 @@ client_Player.prototype = {
 		if(this.videoList.items.length == 0) {
 			return;
 		}
+		if(this.player == this.rawPlayer && this.rawPlayer.isCompatNudgeSeek()) {
+			return;
+		}
 		if((this.main.personal.group & 4) == 0) {
 			if(this.main.hasLeader() || this.main.lastState.pausedByServer) {
 				this.isPaused();
@@ -5338,6 +5404,20 @@ client_Player.prototype = {
 		}
 		return this.player.isVideoLoaded();
 	}
+	,isCompatActive: function() {
+		if(this.player == this.rawPlayer) {
+			return this.rawPlayer.isCompatActive();
+		} else {
+			return false;
+		}
+	}
+	,isCompatBuffering: function() {
+		if(this.player == this.rawPlayer) {
+			return this.rawPlayer.isCompatBuffering();
+		} else {
+			return false;
+		}
+	}
 	,isSyncActive: function() {
 		if(!this.main.isSyncActive) {
 			return false;
@@ -5480,7 +5560,7 @@ client_Player.prototype = {
 			}
 		};
 		http.onError = function(msg) {
-			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 828, className : "client.Player", methodName : "skipAd"});
+			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 841, className : "client.Player", methodName : "skipAd"});
 		};
 		http.request();
 	}
@@ -5945,6 +6025,7 @@ client_players_Iframe.prototype = {
 	}
 };
 var client_players_Raw = function(main,player) {
+	this.lastTimeUpdate = 0.0;
 	this.proxyAskedUrls = [];
 	this.isEngineUnavailable = false;
 	this.isHlsPluginLoaded = false;
@@ -6173,6 +6254,7 @@ client_players_Raw.prototype = {
 			this.removeVideo();
 		}
 		this.loadedItem = item;
+		this.lastTimeUpdate = 0;
 		this.destroyEngine();
 		if(this.video != null) {
 			var tmp = this.hls;
@@ -6206,6 +6288,9 @@ client_players_Raw.prototype = {
 			this.video.onratechange = ($_=this.player,$bind($_,$_.onRateChange));
 			this.video.onerror = $bind(this,this.onVideoError);
 			this.video.addEventListener("timeupdate",$bind(this,this.checkNoAudio));
+			this.video.addEventListener("timeupdate",function() {
+				return _gthis.lastTimeUpdate = _gthis.video.currentTime;
+			});
 			if(!this.main.isAutoplayAllowed()) {
 				this.video.muted = true;
 			}
@@ -6261,7 +6346,7 @@ client_players_Raw.prototype = {
 			engine = client_players_PlaysVideo.create(this.video);
 		} catch( _g ) {
 			var _g1 = haxe_Exception.caught(_g);
-			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 293, className : "client.players.Raw", methodName : "startEngine"});
+			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 297, className : "client.players.Raw", methodName : "startEngine"});
 			this.onEngineError(item,Std.string(_g1));
 			return;
 		}
@@ -6279,13 +6364,13 @@ client_players_Raw.prototype = {
 			engine.loadUrl(engineUrl);
 		} catch( _g ) {
 			var _g1 = haxe_Exception.caught(_g);
-			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 304, className : "client.players.Raw", methodName : "startEngine"});
+			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 308, className : "client.players.Raw", methodName : "startEngine"});
 			this.onEngineError(item,Std.string(_g1));
 		}
 	}
 	,onEngineError: function(item,message) {
 		var _gthis = this;
-		haxe_Log.trace("playsvideo error: " + message,{ fileName : "src/client/players/Raw.hx", lineNumber : 310, className : "client.players.Raw", methodName : "onEngineError"});
+		haxe_Log.trace("playsvideo error: " + message,{ fileName : "src/client/players/Raw.hx", lineNumber : 314, className : "client.players.Raw", methodName : "onEngineError"});
 		if(this.loadedItem != item) {
 			return;
 		}
@@ -6345,7 +6430,7 @@ client_players_Raw.prototype = {
 		if(this.isEngineUnavailable) {
 			return;
 		}
-		haxe_Log.trace("Native playback failed (code " + error.code + "), retrying with playsvideo",{ fileName : "src/client/players/Raw.hx", lineNumber : 340, className : "client.players.Raw", methodName : "onVideoError"});
+		haxe_Log.trace("Native playback failed (code " + error.code + "), retrying with playsvideo",{ fileName : "src/client/players/Raw.hx", lineNumber : 344, className : "client.players.Raw", methodName : "onVideoError"});
 		this.nativeFailedUrl = item.url;
 		this.loadVideo(item);
 	}
@@ -6460,12 +6545,28 @@ client_players_Raw.prototype = {
 		try {
 			engine.destroy();
 		} catch( _g ) {
-			haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/Raw.hx", lineNumber : 442, className : "client.players.Raw", methodName : "destroyEngine"});
+			haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/Raw.hx", lineNumber : 446, className : "client.players.Raw", methodName : "destroyEngine"});
 		}
 		this.main.updateCompatBtn(false);
 	}
 	,isCompatActive: function() {
 		return this.engine != null;
+	}
+	,isCompatNudgeSeek: function() {
+		if(this.engine == null || this.video == null) {
+			return false;
+		}
+		return Math.abs(this.video.currentTime - this.lastTimeUpdate) < 1;
+	}
+	,isCompatBuffering: function() {
+		if(this.engine == null || this.video == null) {
+			return false;
+		}
+		if(!this.video.seeking) {
+			return this.video.readyState < 3;
+		} else {
+			return true;
+		}
 	}
 	,setSubs: function(item) {
 		if(this.video == null) {

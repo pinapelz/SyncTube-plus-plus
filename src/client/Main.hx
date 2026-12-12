@@ -180,6 +180,56 @@ class Main {
 		return data;
 	}
 
+	/**
+		GetTime sync for playsvideo player. Every seek there refetches segments
+		and transcodes audio again, which stalls playback for some time,
+		so small drifts are fixed with playback rate and seeks are not repeated
+		while previous one is still loading.
+	**/
+	function syncCompatPlayer(state:GetTimeEvent):Void {
+		final synchThreshold = settings.synchThreshold;
+		final newTime = state.time;
+		final time = player.getTime();
+		var rate = state.rate;
+		inline function applyRate():Void {
+			if (player.getPlaybackRate() != rate) player.setPlaybackRate(rate);
+		}
+		if (player.getDuration() <= time + synchThreshold) {
+			applyRate();
+			return;
+		}
+		if (player.isPaused()) {
+			if (!state.paused) player.play();
+		} else {
+			if (state.paused) player.pause();
+		}
+		player.setPauseIndicator(state.paused);
+		if (state.paused) {
+			applyRate();
+			if (Math.abs(time - newTime) >= synchThreshold) player.setTime(newTime);
+			return;
+		}
+		// previous seek or segment is still loading
+		if (player.isCompatBuffering()) {
+			applyRate();
+			return;
+		}
+		// positive if we are behind
+		final drift = newTime - time;
+		final absDrift = Math.abs(drift);
+		if (absDrift >= Math.max(synchThreshold, 4)) {
+			applyRate();
+			// +0.5s for buffering
+			player.setTime(newTime + 0.5);
+			return;
+		}
+		if (absDrift >= Math.min(0.5, synchThreshold / 2)) {
+			final speedUp = absDrift >= 1.5 ? 0.1 : 0.05;
+			rate *= drift > 0 ? 1 + speedUp : 1 - speedUp;
+		}
+		applyRate();
+	}
+
 	function requestTime():Void {
 		if (!isSyncActive) return;
 		if (player.isListEmpty()) return;
@@ -776,7 +826,9 @@ class Main {
 
 				updatePauseState(data.getTime.paused, data.getTime.pausedByServer);
 
-				if (player.getPlaybackRate() != data.getTime.rate) {
+				final isCompatViewer = !isLeader() && player.isCompatActive();
+				// compat viewers adjust rate themselves to fix small drifts
+				if (!isCompatViewer && player.getPlaybackRate() != data.getTime.rate) {
 					player.setPlaybackRate(data.getTime.rate);
 				}
 
@@ -787,10 +839,22 @@ class Main {
 					// if video is loading on leader
 					// move other clients back in time
 					if (Math.abs(time - newTime) < synchThreshold) return;
+					if (player.isCompatActive()) {
+						// time is frozen while compat player loads segments,
+						// so wait to move clients back only once after loading
+						if (player.isCompatBuffering()) return;
+						// same as seek event, but without seeking own player
+						send({type: SetTime, setTime: {time: time}});
+						return;
+					}
 					player.setTime(time, false);
 					return;
 				}
 				if (player.isVideoLoaded()) forceSyncNextTick = false;
+				if (isCompatViewer) {
+					syncCompatPlayer(data.getTime);
+					return;
+				}
 				if (player.getDuration() <= player.getTime() + synchThreshold) return;
 				if (player.isPaused()) {
 					if (!data.getTime.paused) player.play();

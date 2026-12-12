@@ -491,6 +491,9 @@ class Player {
 			return;
 		}
 		if (videoList.length == 0) return;
+		// small gap-skip/stall nudges from compat player are not user seeks,
+		// syncing them makes all clients seek and refetch/transcode segments
+		if (player == rawPlayer && rawPlayer.isCompatNudgeSeek()) return;
 		if (!main.isLeader()) {
 			if (main.hasLeader() || main.lastState.pausedByServer) {
 				final off = isPaused() ? 0 : main.timeFromLastState;
@@ -730,6 +733,16 @@ class Player {
 	public function isVideoLoaded():Bool {
 		if (player == null) return false;
 		return player.isVideoLoaded();
+	}
+
+	/** Current video is played with playsvideo engine (MSE + transcoding). **/
+	public function isCompatActive():Bool {
+		return player == rawPlayer && rawPlayer.isCompatActive();
+	}
+
+	/** Compat player has no data to play yet (seek or segment loading). **/
+	public function isCompatBuffering():Bool {
+		return player == rawPlayer && rawPlayer.isCompatBuffering();
 	}
 
 	function isSyncActive():Bool {
