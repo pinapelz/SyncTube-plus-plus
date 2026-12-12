@@ -238,6 +238,7 @@
             <div id="adminMenu" class="options-category" style="display: none;">
               <h4>${chat}</h4>
               <li><button id="clearchatbtn"><span>${clearChat}</span></button></li>
+              <li><button id="emoteManagerBtn"><span>${customEmotes}</span></button></li>
             </div>
           </div>
         </div>
@@ -251,6 +252,33 @@
         </button>
         <div id="chat-commands-wrap" class="collapsible" style="display: none;">
           <div id="chat-commands-list"></div>
+        </div>
+        <!-- Admin custom emotes manager -->
+        <div id="emote-manager" style="display: none;">
+          <div class="em-header">
+            <strong>${customEmotes}</strong>
+            <button id="em-close" type="button" title="${cancel}"><ion-icon name="close"></ion-icon></button>
+          </div>
+          <form id="em-form" autocomplete="off">
+            <input id="em-name" type="text" placeholder="${emoteName}">
+            <div class="em-source">
+              <input id="em-url" type="text" placeholder="${emoteImageUrl}">
+              <button id="em-file-btn" type="button" title="${emoteUploadFile}"><ion-icon name="cloud-upload"></ion-icon></button>
+              <input id="em-file" type="file" hidden
+                accept="image/png,image/jpeg,image/gif,image/webp,image/avif,video/mp4,video/webm">
+            </div>
+            <label class="em-resize" title="${emoteResizeDesc}">
+              <input id="em-resize" type="checkbox" checked> ${emoteResize}
+            </label>
+            <input id="em-text" type="text" placeholder="${emotePreviewText}">
+            <div id="em-preview" class="empty"></div>
+            <div id="em-status"></div>
+            <div class="em-buttons">
+              <button id="em-test" type="button" title="${emoteTestDesc}">${emoteTest}</button>
+              <button id="em-save" type="submit">${save}</button>
+            </div>
+          </form>
+          <div id="em-list"></div>
         </div>
         <!-- Message input -->
         <div id="chatbox">

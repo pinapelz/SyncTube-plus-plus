@@ -18,6 +18,7 @@ Server has input commands, for example, to set admin users. Simple enter anythin
 
 ## Other files here
 - `state.json` - Saved state of latest server session (messages, videos, video time).
+- `emotes.json` - Custom emotes added by admins in chat settings (files are in `res/emotes/`).
 - `users.json` - Admin names with password hashes and random channel-specific salt. Do not share this file!
 - `crashes/` - Latest error logs, when the server crashes.
 - `logs/` - Latest activity logs, saved when the server shuts down.

@@ -3,6 +3,7 @@ package client;
 import Client.ClientData;
 import client.ClientSettings.ChatOverlayMode;
 import Types.Config;
+import Types.Emote;
 import Types.GetTimeEvent;
 import Types.Permission;
 import Types.VideoItem;
@@ -19,6 +20,7 @@ import js.Browser;
 import js.html.ButtonElement;
 import js.html.Element;
 import js.html.Event;
+import js.html.ImageElement;
 import js.html.InputElement;
 import js.html.KeyboardEvent;
 import js.html.MouseEvent;
@@ -26,6 +28,13 @@ import js.html.TransitionEvent;
 import js.html.URL;
 import js.html.VideoElement;
 import js.html.WebSocket;
+
+typedef ChatFilter = {
+	regex:EReg,
+	replace:String,
+	/** Set for emote filters. **/
+	?emoteName:String
+};
 
 class Main {
 	public static var instance(default, null):Main;
@@ -62,7 +71,8 @@ class Main {
 	final clients:Array<Client> = [];
 	var pageTitle = document.title;
 	var config:Null<Config>;
-	final filters:Array<{regex:EReg, replace:String}> = [];
+	final filters:Array<ChatFilter> = [];
+	var emoteManager:Null<EmoteManager>;
 	var personal = new Client("Unknown", 0);
 	var isConnected = false;
 	var gotInitialConnection = false;
@@ -111,6 +121,7 @@ class Main {
 		settings = Settings.read();
 		danmaku = new Danmaku();
 		danmaku.setMode(settings.chatOverlay);
+		emoteManager = new EmoteManager(this);
 
 		initListeners();
 		onTimeGet = new Timer(settings.synchThreshold * 1000);
@@ -332,6 +343,10 @@ class Main {
 
 	public inline function getName():String {
 		return personal.name;
+	}
+
+	public function getEmotes():Array<Emote> {
+		return config?.emotes ?? [];
 	}
 
 	public function hasPermission(permission:Permission):Bool {
@@ -846,6 +861,10 @@ class Main {
 				player.setItemProxyAllowed(approval.url, approval.approved);
 				updateCompatBtn(false);
 
+			case AddEmote, RemoveEmote: // server-only
+			case UpdateEmotes:
+				updateEmotes(data.updateEmotes.emotes);
+
 			case ClearChat:
 				clearChat();
 
@@ -999,6 +1018,7 @@ class Main {
 	}
 
 	function onUserGroupChanged():Void {
+		if (!isAdmin() && emoteManager != null && emoteManager.isOpen()) emoteManager.close();
 		final button:ButtonElement = getEl("#queue_next");
 		if (personal.hasPermission(ChangeOrderPerm, config.permissions)) {
 			button.disabled = false;
@@ -1065,6 +1085,32 @@ class Main {
 		final form:InputElement = getEl("#chatline");
 		form.maxLength = config.maxMessageLength;
 
+		updateEmotes(config.emotes);
+		getEl("#smilesbtn").classList.remove("active");
+		final smilesWrap = getEl("#smiles-wrap");
+		smilesWrap.style.display = "none";
+	}
+
+	public static function isVideoEmoteUrl(url:String):Bool {
+		final ext = PathTools.urlExtension(url);
+		return ext == "mp4" || ext == "webm";
+	}
+
+	/** Chat filter that replaces `name` word with emote `image`. **/
+	public static function createEmoteFilter(name:String, image:String, isVideo:Bool):ChatFilter {
+		final tag = isVideo ? 'video autoplay="" loop="" muted=""' : "img";
+		final html = '<$tag class="channel-emote" src="${image.htmlEscape(true)}" title="${name.htmlEscape(true)}"/>';
+		return {
+			regex: new EReg("(^| )" + escapeRegExp(name.htmlEscape()) + "(?!\\S)", "g"),
+			// `$` is a replacement token
+			replace: "$1" + html.replace("$", "$$"),
+			emoteName: name
+		};
+	}
+
+	/** Rebuilds emote chat filters and emotes panel. **/
+	public function updateEmotes(emotes:Array<Emote>):Void {
+		config.emotes = emotes;
 		filters.resize(0);
 		for (filter in config.filters) {
 			filters.push({
@@ -1072,17 +1118,9 @@ class Main {
 				replace: filter.replace
 			});
 		}
-		for (emote in config.emotes) {
-			final isVideoExt = emote.image.endsWith("mp4") || emote.image.endsWith("webm");
-			final tag = isVideoExt ? 'video autoplay="" loop="" muted=""' : "img";
-			filters.push({
-				regex: new EReg("(^| )" + escapeRegExp(emote.name) + "(?!\\S)", "g"),
-				replace: '$1<$tag class="channel-emote" src="${emote.image}" title="${emote.name}"/>'
-			});
+		for (emote in emotes) {
+			filters.push(createEmoteFilter(emote.name, emote.image, isVideoEmoteUrl(emote.image)));
 		}
-		getEl("#smilesbtn").classList.remove("active");
-		final smilesWrap = getEl("#smiles-wrap");
-		smilesWrap.style.display = "none";
 		final smilesList = getEl("#smiles-list");
 		smilesList.onclick = (e:MouseEvent) -> {
 			final el:Element = cast e.target;
@@ -1092,15 +1130,18 @@ class Main {
 			form.focus();
 		}
 		smilesList.textContent = "";
-		for (emote in config.emotes) {
-			final isVideoExt = emote.image.endsWith("mp4") || emote.image.endsWith("webm");
-			final tag = isVideoExt ? "video" : "img";
+		final isListOpen = getEl("#smilesbtn").classList.contains("active");
+		for (emote in emotes) {
+			final tag = isVideoEmoteUrl(emote.image) ? "video" : "img";
 			final el = document.createElement(tag);
 			el.className = "smile-preview";
-			el.dataset.src = emote.image;
+			// images are lazy loaded on first emotes panel open
+			if (isListOpen) (cast el : ImageElement).src = emote.image;
+			else el.dataset.src = emote.image;
 			el.title = emote.name;
 			smilesList.appendChild(el);
 		}
+		emoteManager?.onEmotesUpdate();
 	}
 
 	function onLogin(data:Array<ClientData>, clientName:String):Void {
@@ -1423,16 +1464,25 @@ class Main {
 		return Date.fromTime(localTime).toString();
 	}
 
-	/** Escapes message text and applies chat filters (emotes included). **/
-	function formatMessageText(text:String):String {
+	/**
+		Escapes message text and applies chat filters (emotes included).
+		`extraFilter` is draft emote preview: it is applied last (so link filters
+		do not touch its html) and replaces saved emote with the same name.
+	**/
+	public function formatMessageText(text:String, ?extraFilter:ChatFilter):String {
 		text = text.htmlEscape();
+		final skipName = extraFilter?.emoteName;
 		for (filter in filters) {
+			if (skipName != null && filter.emoteName == skipName) continue;
 			text = filter.regex.replace(text, filter.replace);
 		}
+		if (extraFilter != null) text = extraFilter.regex.replace(text, extraFilter.replace);
 		return text;
 	}
 
-	function addMessage(name:String, text:String, ?date:String):Void {
+	public function addMessage(
+		name:String, text:String, ?date:String, ?extraFilter:ChatFilter
+	):Element {
 		final userDiv = document.createDivElement();
 		userDiv.className = 'chat-msg-$name';
 
@@ -1453,7 +1503,7 @@ class Main {
 
 		final textDiv = document.createDivElement();
 		textDiv.className = "text";
-		textDiv.innerHTML = formatMessageText(text);
+		textDiv.innerHTML = formatMessageText(text, extraFilter);
 		final inChatEnd = isInChatEnd();
 
 		if (inChatEnd) { // scroll chat to end after images loaded
@@ -1483,6 +1533,7 @@ class Main {
 		}
 		if (onBlinkTab == null) blinkTabWithTitle('*${Lang.get("chat")}*');
 		if (name != personal.name) Buttons.onNewChatMessage();
+		return userDiv;
 	}
 
 	function getFirstMessageDiv():Null<Element> {
@@ -1623,18 +1674,9 @@ class Main {
 		btn.style.display = "none";
 	}
 
-	var emoteMaxSize:Null<Int>;
-
 	function onChatVideoLoaded(e:Event):Void {
 		final el:VideoElement = cast e.target;
-		emoteMaxSize ??= Std.parseInt(window.getComputedStyle(el)
-			.getPropertyValue("max-width"));
-		// fixes default video tag size in chat when tab unloads videos in background
-		// (some browsers optimization i guess)
-		final max = emoteMaxSize;
-		final ratio = Math.min(max / el.videoWidth, max / el.videoHeight);
-		el.style.width = '${el.videoWidth * ratio}px';
-		el.style.height = '${el.videoHeight * ratio}px';
+		// emote box size is fixed in css, so only keep chat scrolled
 		scrollChatToEnd();
 		el.onloadedmetadata = null;
 	}
@@ -1937,7 +1979,7 @@ class Main {
 		return config.isVerbose;
 	}
 
-	function escapeRegExp(regex:String):String {
+	static function escapeRegExp(regex:String):String {
 		return ~/([.*+?^${}()|[\]\\])/g.replace(regex, "\\$1");
 	}
 

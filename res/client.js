@@ -1741,6 +1741,598 @@ client_Danmaku.prototype = {
 		return bestId;
 	}
 };
+var client_EmoteManager = function(main) {
+	this.isInfoStatus = false;
+	this.isFileStatic = false;
+	var _gthis = this;
+	this.main = main;
+	this.panel = window.document.querySelector("#emote-manager");
+	this.form = window.document.querySelector("#em-form");
+	this.nameInput = window.document.querySelector("#em-name");
+	this.urlInput = window.document.querySelector("#em-url");
+	this.fileInput = window.document.querySelector("#em-file");
+	this.textInput = window.document.querySelector("#em-text");
+	this.preview = window.document.querySelector("#em-preview");
+	this.status = window.document.querySelector("#em-status");
+	this.list = window.document.querySelector("#em-list");
+	this.saveBtn = window.document.querySelector("#em-save");
+	this.resizeInput = window.document.querySelector("#em-resize");
+	this.resizeInput.onchange = function(_) {
+		_gthis.showMediaInfo();
+	};
+	window.document.querySelector("#emoteManagerBtn").onclick = function(_) {
+		var showOptions = window.document.querySelector("#showoptions");
+		if(showOptions.classList.contains("active")) {
+			showOptions.click();
+		}
+		_gthis.toggle();
+	};
+	window.document.querySelector("#em-close").onclick = function(_) {
+		_gthis.close();
+	};
+	this.nameInput.oninput = function(_) {
+		_gthis.updatePreview();
+	};
+	this.textInput.oninput = function(_) {
+		_gthis.updatePreview();
+	};
+	this.urlInput.oninput = function(_) {
+		_gthis.clearFile();
+		_gthis.updatePreview();
+	};
+	window.document.querySelector("#em-file-btn").onclick = function(_) {
+		_gthis.fileInput.click();
+	};
+	this.fileInput.onchange = function(_) {
+		var tmp = _gthis.fileInput.files[0];
+		if(tmp == null) {
+			return;
+		}
+		_gthis.setFile(tmp);
+	};
+	this.panel.ondragover = function(e) {
+		return e.preventDefault();
+	};
+	this.panel.ondrop = function(e) {
+		if(e.dataTransfer == null || e.dataTransfer.files.length == 0) {
+			return;
+		}
+		var f = e.dataTransfer.files[0];
+		e.preventDefault();
+		_gthis.setFile(f);
+	};
+	window.document.querySelector("#em-test").onclick = function(_) {
+		_gthis.testInChat();
+	};
+	this.form.onsubmit = function(e) {
+		e.preventDefault();
+		_gthis.save();
+	};
+	this.list.onclick = $bind(this,this.onListClick);
+};
+client_EmoteManager.__name__ = true;
+client_EmoteManager.isAnimatedPng = function(bytes) {
+	var _g = 0;
+	var _g1 = bytes.length - 3;
+	while(_g < _g1) {
+		var i = _g++;
+		var a = bytes[i];
+		var b = bytes[i + 1];
+		var c = bytes[i + 2];
+		var d = bytes[i + 3];
+		if(a == 73 && b == 68 && c == 65 && d == 84) {
+			return false;
+		}
+		if(a == 97 && b == 99 && c == 84 && d == 76) {
+			return true;
+		}
+	}
+	return false;
+};
+client_EmoteManager.resizeImage = function(src,w,h,type,callback) {
+	var img = window.document.createElement("img");
+	img.onload = function() {
+		var source = img;
+		var sw = img.naturalWidth;
+		var sh = img.naturalHeight;
+		while(sw / 2 >= w && sh / 2 >= h) {
+			sw = Math.ceil(sw / 2);
+			sh = Math.ceil(sh / 2);
+			source = client_EmoteManager.drawToCanvas(source,sw,sh);
+		}
+		client_EmoteManager.drawToCanvas(source,w,h).toBlob(function(blob) {
+			callback(blob);
+		},type,0.92);
+	};
+	img.onerror = function() {
+		callback(null);
+	};
+	img.src = src;
+};
+client_EmoteManager.drawToCanvas = function(source,w,h) {
+	var canvas = window.document.createElement("canvas");
+	canvas.width = w;
+	canvas.height = h;
+	var ctx = canvas.getContext("2d",null);
+	ctx.imageSmoothingEnabled = true;
+	ctx.imageSmoothingQuality = "high";
+	ctx.drawImage(source,0,0,w,h);
+	return canvas;
+};
+client_EmoteManager.getFileExtension = function(f) {
+	var ext = haxe_io_Path.extension(f.name).toLowerCase();
+	if(client_EmoteManager.fileExtensions.indexOf(ext) != -1) {
+		return ext;
+	}
+	switch(f.type) {
+	case "image/avif":
+		return "avif";
+	case "image/gif":
+		return "gif";
+	case "image/jpeg":
+		return "jpg";
+	case "image/png":
+		return "png";
+	case "image/webp":
+		return "webp";
+	case "video/mp4":
+		return "mp4";
+	case "video/webm":
+		return "webm";
+	default:
+		return ext;
+	}
+};
+client_EmoteManager.formatSize = function(bytes) {
+	if(bytes < 1024) {
+		return "" + bytes + " B";
+	}
+	if(bytes < 1048576) {
+		return "" + Math.round(bytes / 1024) + " KB";
+	}
+	return "" + Math.round(bytes / 1024 / 1024 * 10) / 10 + " MB";
+};
+client_EmoteManager.prototype = {
+	isOpen: function() {
+		return this.panel.style.display != "none";
+	}
+	,toggle: function() {
+		if(this.isOpen()) {
+			this.close();
+		} else {
+			this.open();
+		}
+	}
+	,open: function() {
+		if((this.main.personal.group & 8) == 0) {
+			return;
+		}
+		this.panel.style.display = "";
+		this.renderList();
+		this.updatePreview();
+		this.nameInput.focus();
+	}
+	,close: function() {
+		this.panel.style.display = "none";
+		this.resetForm();
+	}
+	,onEmotesUpdate: function() {
+		var pending = this.pendingName;
+		if(pending != null && Lambda.exists(this.getCustomEmotes(),function(e) {
+			return e.name == pending;
+		})) {
+			this.resetForm();
+			this.setStatus(StringTools.replace(Lang.get("emoteSaved"),"$NAME",pending),false);
+		}
+		if(!this.isOpen()) {
+			return;
+		}
+		this.renderList();
+		this.updatePreview(false);
+	}
+	,getCustomEmotes: function() {
+		var _this = this.main.getEmotes();
+		var _g = [];
+		var _g1 = 0;
+		while(_g1 < _this.length) {
+			var v = _this[_g1];
+			++_g1;
+			if(v.custom == true) {
+				_g.push(v);
+			}
+		}
+		return _g;
+	}
+	,resetForm: function() {
+		this.pendingName = null;
+		this.saveBtn.disabled = false;
+		this.nameInput.value = "";
+		this.urlInput.value = "";
+		this.textInput.value = "";
+		this.clearFile();
+		this.updatePreview();
+	}
+	,setFile: function(f) {
+		var ext = client_EmoteManager.getFileExtension(f);
+		if(client_EmoteManager.fileExtensions.indexOf(ext) == -1) {
+			this.setStatus(StringTools.replace(Lang.get("emoteBadFileType"),"$EXTS",client_EmoteManager.fileExtensions.join(", ")),true);
+			return;
+		}
+		if(f.size > (ext == "png" || ext == "jpg" || ext == "jpeg" ? 52428800 : 8388608)) {
+			this.setStatus(StringTools.replace(Lang.get("emoteFileTooBig"),"$SIZE","" + 8.),true);
+			return;
+		}
+		this.clearFile();
+		this.file = f;
+		this.checkStaticImage(f);
+		this.fileUrl = URL.createObjectURL(f);
+		this.urlInput.value = "";
+		this.urlInput.placeholder = f.name;
+		if(StringTools.trim(this.nameInput.value).length == 0) {
+			var _this_r = new RegExp("[^\\w-]+","g".split("u").join(""));
+			var base = haxe_io_Path.withoutExtension(f.name).replace(_this_r,"");
+			if(base.length > 0) {
+				this.nameInput.value = ":" + HxOverrides.substr(base,0,30) + ":";
+			}
+		}
+		this.updatePreview();
+	}
+	,clearFile: function() {
+		this.file = null;
+		this.fileUrl = null;
+		this.isFileStatic = false;
+		this.fileInput.value = "";
+		this.urlInput.placeholder = Lang.get("emoteImageUrl");
+	}
+	,checkStaticImage: function(f) {
+		var _gthis = this;
+		var ext = client_EmoteManager.getFileExtension(f);
+		if(ext == "jpg" || ext == "jpeg") {
+			this.isFileStatic = true;
+			return;
+		}
+		if(ext != "png") {
+			return;
+		}
+		f.arrayBuffer().then(function(buffer) {
+			if(_gthis.file != f) {
+				return;
+			}
+			_gthis.isFileStatic = !client_EmoteManager.isAnimatedPng(new Uint8Array(buffer));
+			_gthis.showMediaInfo();
+		});
+	}
+	,getResizeTarget: function() {
+		if(this.file == null || !this.resizeInput.checked || !this.isFileStatic) {
+			return null;
+		}
+		var tmp = this.mediaSize;
+		if(tmp == null) {
+			return null;
+		}
+		var max = Math.max(tmp.w,tmp.h);
+		if(max <= 320) {
+			return null;
+		}
+		var scale = 320 / max;
+		return { w : Math.max(1,Math.round(tmp.w * scale)) | 0, h : Math.max(1,Math.round(tmp.h * scale)) | 0};
+	}
+	,getDraftImage: function() {
+		var tmp = this.fileUrl;
+		if(tmp != null) {
+			return tmp;
+		} else {
+			return StringTools.trim(this.urlInput.value);
+		}
+	}
+	,isDraftVideo: function() {
+		if(this.file != null) {
+			return StringTools.startsWith(this.file.type,"video/");
+		}
+		return client_Main.isVideoEmoteUrl(this.getDraftImage());
+	}
+	,validateDraft: function() {
+		var name = StringTools.trim(this.nameInput.value);
+		if(name.length == 0) {
+			return Lang.get("emoteNameEmpty");
+		}
+		if(name.length > 32) {
+			return StringTools.replace(Lang.get("emoteNameTooLong"),"$MAX","" + 32);
+		}
+		if(client_EmoteManager.badNameChars.match(name)) {
+			return Lang.get("emoteNameBadChars");
+		}
+		if(Lambda.exists(this.main.getEmotes(),function(e) {
+			if(e.name == name) {
+				return e.custom != true;
+			} else {
+				return false;
+			}
+		})) {
+			return StringTools.replace(Lang.get("emoteNameConfig"),"$NAME",name);
+		}
+		var image = this.getDraftImage();
+		if(image.length == 0) {
+			return Lang.get("emoteImageEmpty");
+		}
+		if(this.file == null && !new EReg("^(https?://[^\\s<>\"'`$\\\\]+|/emotes/[\\w.-]+)$","").match(image)) {
+			return Lang.get("emoteImageBadUrl");
+		}
+		return null;
+	}
+	,getPreviewText: function(name) {
+		var text = StringTools.trim(this.textInput.value);
+		if(text.length > 0) {
+			return text;
+		} else {
+			return "" + Lang.get("emotePreviewDefault") + " " + name;
+		}
+	}
+	,updatePreview: function(clearStatus) {
+		if(clearStatus == null) {
+			clearStatus = true;
+		}
+		var name = StringTools.trim(this.nameInput.value);
+		var image = this.getDraftImage();
+		var err = this.validateDraft();
+		this.preview.textContent = "";
+		this.mediaSize = null;
+		if(clearStatus) {
+			this.setStatus("",false);
+		}
+		if(name.length == 0 || image.length == 0) {
+			this.preview.classList.add("empty");
+			this.preview.textContent = Lang.get("emotePreviewHint");
+			return;
+		}
+		this.preview.classList.remove("empty");
+		var head = window.document.createElement("div");
+		head.className = "head";
+		var user = window.document.createElement("strong");
+		user.className = "username";
+		user.textContent = this.main.personal.name;
+		head.appendChild(user);
+		var text = window.document.createElement("div");
+		text.className = "text";
+		var filter = client_Main.createEmoteFilter(name,image,this.isDraftVideo());
+		text.innerHTML = this.main.formatMessageText(this.getPreviewText(name),filter);
+		this.preview.appendChild(head);
+		this.preview.appendChild(text);
+		var media = text.querySelector(".channel-emote");
+		if(media != null) {
+			this.watchMedia(media);
+		}
+		if(err != null) {
+			this.setStatus(err,true);
+		} else if(Lambda.exists(this.getCustomEmotes(),function(e) {
+			return e.name == name;
+		})) {
+			this.setStatus(StringTools.replace(Lang.get("emoteWillReplace"),"$NAME",name),false);
+		}
+	}
+	,watchMedia: function(media) {
+		var _gthis = this;
+		if(media.tagName == "VIDEO") {
+			var video = media;
+			video.onloadedmetadata = function() {
+				_gthis.mediaSize = { w : video.videoWidth, h : video.videoHeight};
+				_gthis.showMediaInfo();
+			};
+			video.onerror = function() {
+				_gthis.setStatus(Lang.get("emoteLoadError"),true);
+			};
+		} else {
+			var img = media;
+			img.onload = function() {
+				_gthis.mediaSize = { w : img.naturalWidth, h : img.naturalHeight};
+				_gthis.showMediaInfo();
+			};
+			img.onerror = function() {
+				_gthis.setStatus(Lang.get("emoteLoadError"),true);
+			};
+		}
+	}
+	,showMediaInfo: function() {
+		var tmp = this.mediaSize;
+		if(tmp == null) {
+			return;
+		}
+		if(this.status.textContent.length > 0 && !this.isInfoStatus) {
+			return;
+		}
+		var text = "" + tmp.w + "×" + tmp.h;
+		if(this.file != null) {
+			text += ", " + client_EmoteManager.formatSize(this.file.size);
+		}
+		var target = this.getResizeTarget();
+		if(target != null) {
+			text += " → " + target.w + "×" + target.h;
+		} else if(this.file != null && this.resizeInput.checked && !this.isFileStatic && Math.max(tmp.w,tmp.h) > 320) {
+			text += " (" + Lang.get("emoteNotResized") + ")";
+		}
+		this.setStatus(text,false);
+		this.isInfoStatus = true;
+	}
+	,setStatus: function(text,isError) {
+		this.isInfoStatus = false;
+		this.status.textContent = text;
+		this.status.classList.toggle("error",isError && text.length > 0);
+	}
+	,testInChat: function() {
+		var err = this.validateDraft();
+		if(err != null) {
+			this.setStatus(err,true);
+			return;
+		}
+		var name = StringTools.trim(this.nameInput.value);
+		var filter = client_Main.createEmoteFilter(name,this.getDraftImage(),this.isDraftVideo());
+		var div = this.main.addMessage(this.main.personal.name,this.getPreviewText(name),null,filter);
+		div.classList.add("emote-test-msg");
+		var tag = window.document.createElement("span");
+		tag.className = "emote-test-tag";
+		tag.textContent = Lang.get("emoteTestTag");
+		tag.title = Lang.get("emoteTestTagDesc");
+		var tmp = div.querySelector(".head");
+		if(tmp != null) {
+			tmp.appendChild(tag);
+		}
+	}
+	,save: function() {
+		var _gthis = this;
+		var err = this.validateDraft();
+		if(err != null) {
+			this.setStatus(err,true);
+			return;
+		}
+		var name = StringTools.trim(this.nameInput.value);
+		if(this.file == null) {
+			this.pendingName = name;
+			this.main.send({ type : "AddEmote", addEmote : { name : name, image : StringTools.trim(this.urlInput.value)}});
+			return;
+		}
+		var file = this.file;
+		var ext = client_EmoteManager.getFileExtension(file);
+		var target = this.getResizeTarget();
+		if(target == null) {
+			this.uploadFile(name,file,ext);
+			return;
+		}
+		this.saveBtn.disabled = true;
+		client_EmoteManager.resizeImage(this.fileUrl,target.w,target.h,ext == "png" ? "image/png" : "image/jpeg",function(blob) {
+			_gthis.saveBtn.disabled = false;
+			if(blob == null) {
+				_gthis.setStatus(Lang.get("emoteLoadError"),true);
+				return;
+			}
+			_gthis.uploadFile(name,blob,ext);
+		});
+	}
+	,uploadFile: function(name,data,ext) {
+		var _gthis = this;
+		if(data.size > 8388608) {
+			this.setStatus(StringTools.replace(Lang.get("emoteFileTooBig"),"$SIZE","" + 8.),true);
+			return;
+		}
+		var encode = window.encodeURIComponent;
+		var request = new XMLHttpRequest();
+		request.open("POST","/emote-upload?name=" + encode(name) + "&ext=" + ext,true);
+		var tmp = this.main.settings.uuid;
+		request.setRequestHeader("x-client-uuid",tmp != null ? tmp : "");
+		this.saveBtn.disabled = true;
+		this.setStatus(Lang.get("emoteUploading"),false);
+		request.upload.onprogress = function(e) {
+			if(!e.lengthComputable) {
+				return;
+			}
+			_gthis.setStatus("" + Lang.get("emoteUploading") + " " + Math.round(e.loaded / e.total * 100) + "%",false);
+		};
+		request.onload = function(_) {
+			_gthis.saveBtn.disabled = false;
+			var data;
+			try {
+				data = JSON.parse(request.responseText);
+			} catch( _g ) {
+				data = { info : "HTTP " + request.status, errorId : "parseError"};
+			}
+			if(data.errorId != null) {
+				_gthis.setStatus(data.info,true);
+				return;
+			}
+			if(Lambda.exists(_gthis.getCustomEmotes(),function(e) {
+				return e.name == name;
+			})) {
+				_gthis.resetForm();
+				_gthis.setStatus(StringTools.replace(Lang.get("emoteSaved"),"$NAME",name),false);
+			} else {
+				_gthis.pendingName = name;
+			}
+		};
+		request.onerror = function(_) {
+			_gthis.saveBtn.disabled = false;
+			_gthis.setStatus(Lang.get("emoteLoadError"),true);
+		};
+		request.send(data);
+	}
+	,renderList: function() {
+		this.list.textContent = "";
+		var emotes = this.getCustomEmotes();
+		if(emotes.length == 0) {
+			var empty = window.document.createElement("div");
+			empty.className = "em-empty";
+			empty.textContent = Lang.get("noCustomEmotes");
+			this.list.appendChild(empty);
+			return;
+		}
+		var _g = 0;
+		while(_g < emotes.length) {
+			var emote = emotes[_g];
+			++_g;
+			var item = window.document.createElement("div");
+			item.className = "em-item";
+			item.dataset.name = emote.name;
+			var isVideo = client_Main.isVideoEmoteUrl(emote.image);
+			var media = window.document.createElement(isVideo ? "video" : "img");
+			if(isVideo) {
+				var video = media;
+				video.autoplay = true;
+				video.loop = true;
+				video.muted = true;
+				video.src = emote.image;
+			} else {
+				media.src = emote.image;
+			}
+			media.title = emote.image;
+			var name = window.document.createElement("span");
+			name.className = "em-item-name";
+			name.textContent = emote.name;
+			var edit = window.document.createElement("button");
+			edit.className = "em-edit";
+			edit.type = "button";
+			edit.title = Lang.get("edit");
+			edit.innerHTML = "<ion-icon name=\"create\"></ion-icon>";
+			var $delete = window.document.createElement("button");
+			$delete.className = "em-delete";
+			$delete.type = "button";
+			$delete.title = Lang.get("delete");
+			$delete.innerHTML = "<ion-icon name=\"close\"></ion-icon>";
+			item.appendChild(media);
+			item.appendChild(name);
+			item.appendChild(edit);
+			item.appendChild($delete);
+			this.list.appendChild(item);
+		}
+	}
+	,onListClick: function(e) {
+		var target = e.target;
+		var tmp = target.closest("button");
+		if(tmp == null) {
+			return;
+		}
+		var tmp1 = tmp.closest(".em-item");
+		if(tmp1 == null) {
+			return;
+		}
+		var name = tmp1.dataset.name;
+		var tmp1 = Lambda.find(this.getCustomEmotes(),function(e) {
+			return e.name == name;
+		});
+		if(tmp1 == null) {
+			return;
+		}
+		if(tmp.classList.contains("em-edit")) {
+			this.clearFile();
+			this.nameInput.value = tmp1.name;
+			this.urlInput.value = tmp1.image;
+			this.updatePreview();
+			this.nameInput.focus();
+		} else if(tmp.classList.contains("em-delete")) {
+			if(!window.confirm(StringTools.replace(Lang.get("emoteDeleteConfirm"),"$NAME",name))) {
+				return;
+			}
+			this.main.send({ type : "RemoveEmote", removeEmote : { name : name}});
+		}
+	}
+};
 var client_FileUploader = function(main) {
 	this.main = main;
 };
@@ -2136,6 +2728,7 @@ var client_Main = function() {
 	this.settings = client_Settings.read();
 	this.danmaku = new client_Danmaku();
 	this.danmaku.setMode(this.settings.chatOverlay);
+	this.emoteManager = new client_EmoteManager(this);
 	this.initListeners();
 	this.onTimeGet = new haxe_Timer(this.settings.synchThreshold * 1000);
 	this.onTimeGet.run = $bind(this,this.requestTime);
@@ -2174,6 +2767,18 @@ client_Main.__name__ = true;
 client_Main.main = function() {
 	new client_Main();
 };
+client_Main.isVideoEmoteUrl = function(url) {
+	var ext = PathTools.urlExtension(url);
+	if(ext != "mp4") {
+		return ext == "webm";
+	} else {
+		return true;
+	}
+};
+client_Main.createEmoteFilter = function(name,image,isVideo) {
+	var html = "<" + (isVideo ? "video autoplay=\"\" loop=\"\" muted=\"\"" : "img") + " class=\"channel-emote\" src=\"" + StringTools.htmlEscape(image,true) + "\" title=\"" + StringTools.htmlEscape(name,true) + "\"/>";
+	return { regex : new EReg("(^| )" + client_Main.escapeRegExp(StringTools.htmlEscape(name)) + "(?!\\S)","g"), replace : "$1" + StringTools.replace(html,"$","$$"), emoteName : name};
+};
 client_Main.formatBytes = function(bytes) {
 	var units = ["B","KB","MB","GB","TB"];
 	var i = 0;
@@ -2193,6 +2798,10 @@ client_Main.isTempChecked = function(checkbox) {
 	} else {
 		return checkbox.checked;
 	}
+};
+client_Main.escapeRegExp = function(regex) {
+	var _this_r = new RegExp("([.*+?^${}()|[\\]\\\\])","g".split("u").join(""));
+	return regex.replace(_this_r,"\\$1");
 };
 client_Main.prototype = {
 	onFirstInteraction: function() {
@@ -2411,6 +3020,15 @@ client_Main.prototype = {
 			}
 		};
 		window.document.querySelector("#customembed-content").onkeydown = window.document.querySelector("#customembed-title").onkeydown;
+	}
+	,getEmotes: function() {
+		var tmp = this.config;
+		var tmp1 = tmp != null ? tmp.emotes : null;
+		if(tmp1 != null) {
+			return tmp1;
+		} else {
+			return [];
+		}
 	}
 	,hasPermission: function(permission) {
 		return this.personal.hasPermission(permission,this.config.permissions);
@@ -2639,7 +3257,7 @@ client_Main.prototype = {
 		var data = JSON.parse(e.data);
 		if(this.config != null && this.config.isVerbose) {
 			var t = data.type;
-			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 621, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
+			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 636, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
 		}
 		client_JsApi.fireEvents(data);
 		switch(data.type) {
@@ -2807,6 +3425,8 @@ client_Main.prototype = {
 			var info = data.proxyUnavailable;
 			this.showInfoPopup(StringTools.replace(Lang.get("proxyUnavailableText"),"$TITLE",info.title),20000);
 			break;
+		case "AddEmote":case "RemoveEmote":
+			break;
 		case "RemoveVideo":
 			var tmp = this.player.getCurrentItem();
 			var isCurrent = (tmp != null ? tmp.url : null) == data.removeVideo.url;
@@ -2908,6 +3528,9 @@ client_Main.prototype = {
 				this.onUserGroupChanged();
 			}
 			this.setLeaderButton((this.personal.group & 4) != 0);
+			break;
+		case "UpdateEmotes":
+			this.updateEmotes(data.updateEmotes.emotes);
 			break;
 		case "UpdatePlaylist":
 			this.player.setItems(data.updatePlaylist.videoList);
@@ -3068,6 +3691,9 @@ client_Main.prototype = {
 		},500);
 	}
 	,onUserGroupChanged: function() {
+		if((this.personal.group & 8) == 0 && this.emoteManager != null && this.emoteManager.isOpen()) {
+			this.emoteManager.close();
+		}
 		var button = window.document.querySelector("#queue_next");
 		if(this.personal.hasPermission("changeOrder",this.config.permissions)) {
 			button.disabled = false;
@@ -3122,24 +3748,26 @@ client_Main.prototype = {
 		this.pageTitle = config.channelName;
 		window.document.querySelector("#guestname").maxLength = config.maxLoginLength;
 		window.document.querySelector("#chatline").maxLength = config.maxMessageLength;
+		this.updateEmotes(config.emotes);
+		window.document.querySelector("#smilesbtn").classList.remove("active");
+		window.document.querySelector("#smiles-wrap").style.display = "none";
+	}
+	,updateEmotes: function(emotes) {
+		this.config.emotes = emotes;
 		this.filters.length = 0;
 		var _g = 0;
-		var _g1 = config.filters;
+		var _g1 = this.config.filters;
 		while(_g < _g1.length) {
 			var filter = _g1[_g];
 			++_g;
 			this.filters.push({ regex : new EReg(filter.regex,filter.flags), replace : filter.replace});
 		}
 		var _g = 0;
-		var _g1 = config.emotes;
-		while(_g < _g1.length) {
-			var emote = _g1[_g];
+		while(_g < emotes.length) {
+			var emote = emotes[_g];
 			++_g;
-			var tag = StringTools.endsWith(emote.image,"mp4") || StringTools.endsWith(emote.image,"webm") ? "video autoplay=\"\" loop=\"\" muted=\"\"" : "img";
-			this.filters.push({ regex : new EReg("(^| )" + this.escapeRegExp(emote.name) + "(?!\\S)","g"), replace : "$1<" + tag + " class=\"channel-emote\" src=\"" + emote.image + "\" title=\"" + emote.name + "\"/>"});
+			this.filters.push(client_Main.createEmoteFilter(emote.name,emote.image,client_Main.isVideoEmoteUrl(emote.image)));
 		}
-		window.document.querySelector("#smilesbtn").classList.remove("active");
-		window.document.querySelector("#smiles-wrap").style.display = "none";
 		var smilesList = window.document.querySelector("#smiles-list");
 		smilesList.onclick = function(e) {
 			var el = e.target;
@@ -3151,17 +3779,25 @@ client_Main.prototype = {
 			form.focus();
 		};
 		smilesList.textContent = "";
+		var isListOpen = window.document.querySelector("#smilesbtn").classList.contains("active");
 		var _g = 0;
-		var _g1 = config.emotes;
-		while(_g < _g1.length) {
-			var emote = _g1[_g];
+		while(_g < emotes.length) {
+			var emote = emotes[_g];
 			++_g;
-			var tag = StringTools.endsWith(emote.image,"mp4") || StringTools.endsWith(emote.image,"webm") ? "video" : "img";
+			var tag = client_Main.isVideoEmoteUrl(emote.image) ? "video" : "img";
 			var el = window.document.createElement(tag);
 			el.className = "smile-preview";
-			el.dataset.src = emote.image;
+			if(isListOpen) {
+				el.src = emote.image;
+			} else {
+				el.dataset.src = emote.image;
+			}
 			el.title = emote.name;
 			smilesList.appendChild(el);
+		}
+		var tmp = this.emoteManager;
+		if(tmp != null) {
+			tmp.onEmotesUpdate();
 		}
 	}
 	,onLogin: function(data,clientName) {
@@ -3489,18 +4125,25 @@ client_Main.prototype = {
 		var date = HxOverrides.strDate(utcDate);
 		return HxOverrides.dateStr(new Date(date.getTime() - date.getTimezoneOffset() * 60 * 1000));
 	}
-	,formatMessageText: function(text) {
+	,formatMessageText: function(text,extraFilter) {
 		text = StringTools.htmlEscape(text);
+		var skipName = extraFilter != null ? extraFilter.emoteName : null;
 		var _g = 0;
 		var _g1 = this.filters;
 		while(_g < _g1.length) {
 			var filter = _g1[_g];
 			++_g;
+			if(skipName != null && filter.emoteName == skipName) {
+				continue;
+			}
 			text = text.replace(filter.regex.r,filter.replace);
+		}
+		if(extraFilter != null) {
+			text = text.replace(extraFilter.regex.r,extraFilter.replace);
 		}
 		return text;
 	}
-	,addMessage: function(name,text,date) {
+	,addMessage: function(name,text,date,extraFilter) {
 		var userDiv = window.document.createElement("div");
 		userDiv.className = "chat-msg-" + name;
 		var headDiv = window.document.createElement("div");
@@ -3520,7 +4163,7 @@ client_Main.prototype = {
 		nameDiv.textContent = name;
 		var textDiv = window.document.createElement("div");
 		textDiv.className = "text";
-		textDiv.innerHTML = this.formatMessageText(text);
+		textDiv.innerHTML = this.formatMessageText(text,extraFilter);
 		var inChatEnd = this.isInChatEnd();
 		if(inChatEnd) {
 			var _g = 0;
@@ -3549,6 +4192,7 @@ client_Main.prototype = {
 		if(name != this.personal.name) {
 			client_Buttons.onNewChatMessage();
 		}
+		return userDiv;
 	}
 	,getFirstMessageDiv: function() {
 		if(this.isMessageBufferReversed()) {
@@ -3702,11 +4346,6 @@ client_Main.prototype = {
 	}
 	,onChatVideoLoaded: function(e) {
 		var el = e.target;
-		this.emoteMaxSize = this.emoteMaxSize != null ? this.emoteMaxSize : Std.parseInt(window.getComputedStyle(el).getPropertyValue("max-width"));
-		var max = this.emoteMaxSize;
-		var ratio = Math.min(max / el.videoWidth,max / el.videoHeight);
-		el.style.width = "" + el.videoWidth * ratio + "px";
-		el.style.height = "" + el.videoHeight * ratio + "px";
 		this.scrollChatToEnd();
 		el.onloadedmetadata = null;
 	}
@@ -3963,10 +4602,6 @@ client_Main.prototype = {
 			return navigator.getAutoplayPolicy("mediaelement");
 		}
 		return this.gotFirstPageInteraction;
-	}
-	,escapeRegExp: function(regex) {
-		var _this_r = new RegExp("([.*+?^${}()|[\\]\\\\])","g".split("u").join(""));
-		return regex.replace(_this_r,"\\$1");
 	}
 };
 var client_Player = function(main) {
@@ -8122,6 +8757,8 @@ Lang.ids = ["en","ru"];
 Lang.lang = HxOverrides.substr($global.navigator.language,0,2).toLowerCase();
 client_Buttons.hasUnreadChatMessages = false;
 client_Commands.list = [new client_CommandInfo("/help",0,null),new client_CommandInfo("/clear",0,null),new client_CommandInfo("/ban",2,null),new client_CommandInfo("/unban",1,null),new client_CommandInfo("/kick",1,null),new client_CommandInfo("/ad",0,null),new client_CommandInfo("/volume",1,null),new client_CommandInfo("/dump",0,null),new client_CommandInfo("/crash",0,null),new client_CommandInfo("/giveup",1,null),new client_CommandInfo("/fb",0,["/flashback"]),new client_CommandInfo("/compat",0,["/playsvideo"])];
+client_EmoteManager.fileExtensions = ["png","jpg","jpeg","gif","webp","avif","mp4","webm"];
+client_EmoteManager.badNameChars = new EReg("[\\s<>\"'`&$\\\\]","");
 client_JsApi.subtitleFormats = [];
 client_JsApi.videoChange = [];
 client_JsApi.videoRemove = [];

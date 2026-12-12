@@ -133,6 +133,8 @@ class HttpServer {
 					verifyGate(req, res);
 				case "/admin-register":
 					registerAdmin(req, res);
+				case "/emote-upload":
+					uploadEmote(req, res, url);
 			}
 			return;
 		}
@@ -222,6 +224,50 @@ class HttpServer {
 		if (uuid == null || uuid.length == 0) return false;
 		final client = main.clients.find(client -> client.uuid == uuid);
 		return client != null && client.isAdmin;
+	}
+
+	/** Admin upload of custom emote file: `POST /emote-upload?name=:emote:&ext=png`. **/
+	function uploadEmote(req:IncomingMessage, res:ServerResponse, url:URL) {
+		inline function end(code:Int, info:String, ?errorId:String):Void {
+			final json:UploadResponse = {info: info, errorId: errorId};
+			res.status(code).json(json);
+		}
+		if (!hasUploadAccess(req)) {
+			end(403, "Only admins may upload emotes.", "accessError");
+			return;
+		}
+		final name = url.searchParams.get("name") ?? "";
+		final ext = url.searchParams.get("ext") ?? "";
+		final size = Std.parseInt(req.headers["content-length"]) ?? 0;
+		if (size > CustomEmotes.MAX_FILE_SIZE) {
+			end(413, "Emote file is too big.", "fileSize");
+			req.destroy();
+			return;
+		}
+		final body:Array<Buffer> = [];
+		var total = 0;
+		var aborted = false;
+		req.on("data", (chunk:Buffer) -> {
+			if (aborted) return;
+			total += chunk.length;
+			if (total > CustomEmotes.MAX_FILE_SIZE) {
+				aborted = true;
+				end(413, "Emote file is too big.", "fileSize");
+				req.destroy();
+				return;
+			}
+			body.push(chunk);
+		});
+		req.on("end", () -> {
+			if (aborted) return;
+			final err = main.customEmotes.addFile(name, ext, Buffer.concat(body));
+			if (err != null) {
+				end(400, err, "emoteError");
+				return;
+			}
+			main.onEmotesChanged();
+			end(200, "Emote added.");
+		});
 	}
 
 	function uploadFileLastChunk(req:IncomingMessage, res:ServerResponse) {

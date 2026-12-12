@@ -69,6 +69,7 @@ class Main {
 	final consoleInput:ConsoleInput;
 	final cache:Cache;
 	final cacheDir:String;
+	public final customEmotes:CustomEmotes;
 	final videoList = new VideoList();
 	final videoTimer = new VideoTimer();
 	final messages:Array<Message> = [];
@@ -130,6 +131,8 @@ class Main {
 		config.isVerbose = verbose;
 		userList = loadUsers();
 		config.salt = generateConfigSalt(userList);
+		customEmotes = new CustomEmotes(userDir, config.emotes, !isNoState);
+		config.emotes = customEmotes.getAll();
 
 		logger = new Logger(logsDir, 10, verbose);
 		consoleInput = new ConsoleInput(this);
@@ -1132,6 +1135,28 @@ class Main {
 					serverMessage(admin, '${client.name} $decision proxy playback for "${item.title}".');
 				}
 
+			case AddEmote:
+				if (!client.isAdmin) {
+					serverMessage(client, "Only admins may manage emotes.");
+					return;
+				}
+				final emote = data.addEmote;
+				final err = customEmotes.add(emote.name, emote.image);
+				if (err != null) {
+					serverMessage(client, err);
+					return;
+				}
+				onEmotesChanged();
+
+			case RemoveEmote:
+				if (!client.isAdmin) {
+					serverMessage(client, "Only admins may manage emotes.");
+					return;
+				}
+				if (customEmotes.remove(data.removeEmote.name)) onEmotesChanged();
+
+			case UpdateEmotes: // server-only
+
 			case ClearChat:
 				if (!checkPermission(client, ClearChatPerm)) return;
 				messages.resize(0);
@@ -1611,6 +1636,16 @@ class Main {
 			return total > 0 ? total : 0;
 		})({0})", url);
 		fetchSize.then(size -> callback(size), err -> callback(0));
+	}
+
+	public function onEmotesChanged():Void {
+		config.emotes = customEmotes.getAll();
+		broadcast({
+			type: UpdateEmotes,
+			updateEmotes: {
+				emotes: config.emotes
+			}
+		});
 	}
 
 	function broadcastItemEdit(item:VideoItem):Void {

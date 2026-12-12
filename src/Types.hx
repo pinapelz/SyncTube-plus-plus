@@ -110,7 +110,9 @@ typedef BanField = {
 
 typedef Emote = {
 	name:String,
-	image:String
+	image:String,
+	/** Added by admins at runtime and stored in `user/emotes.json`. **/
+	?custom:Bool
 };
 
 typedef Filter = {
@@ -317,6 +319,19 @@ typedef WsEvent = {
 		?subs:String,
 		?cacheSubs:Bool
 	},
+	/** Admin -> server: add or replace custom emote by url. **/
+	?addEmote:{
+		name:String,
+		image:String
+	},
+	/** Admin -> server: remove custom emote. **/
+	?removeEmote:{
+		name:String
+	},
+	/** Server -> all: full emote list after custom emotes change. **/
+	?updateEmotes:{
+		emotes:Array<Emote>
+	},
 	?updatePlaylist:{
 		videoList:Array<VideoItem>
 	},
@@ -358,6 +373,9 @@ enum abstract WsEventType(String) {
 	var SetNextItem;
 	var ToggleItemType;
 	var EditVideo;
+	var AddEmote;
+	var RemoveEmote;
+	var UpdateEmotes;
 	var ProxyRequest;
 	var ProxyApproval;
 	var ProxyUnavailable;
