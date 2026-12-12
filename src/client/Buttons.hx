@@ -157,11 +157,11 @@ class Buttons {
 				if (!window.confirm(Lang.get("toggleSynchConfirm"))) return;
 				main.isSyncActive = false;
 				icon.style.color = "rgba(238, 72, 67, 0.75)";
-				playlistMenuBtn.classList.add("danger");
+				toggleSynch.classList.add("danger");
 			} else {
 				main.isSyncActive = true;
 				icon.style.color = "";
-				playlistMenuBtn.classList.remove("danger");
+				toggleSynch.classList.remove("danger");
 				main.send({type: UpdatePlaylist});
 			}
 			updateToggleSynchBtn(main);

@@ -37,6 +37,22 @@
         </header>
         <!-- Video controls -->
         <span class="controls">
+          <span id="compat-wrap" class="playlist-menu-wrap" style="display: none;">
+            <button id="compatbtn" title="${compatPlayer}">
+              <ion-icon name="volume-high"></ion-icon>
+              <span class="badge"></span>
+            </button>
+            <div id="compat-menu" class="playlist-menu-dropdown" style="display: none;">
+              <button class="playlist-menu-item" id="compat-toggle">
+                <ion-icon name="swap-horizontal"></ion-icon>
+                <span></span>
+              </button>
+              <button class="playlist-menu-item" id="compat-requests">
+                <ion-icon name="hand-left"></ion-icon>
+                <span></span>
+              </button>
+            </div>
+          </span>
           <button id="mediarefresh" title="${refreshPlayer}">
             <ion-icon name="refresh"></ion-icon>
           </button>
@@ -61,6 +77,13 @@
         </header>
         <!-- Playlist controls -->
         <span class="controls">
+          <button id="voteskip" title="${voteForSkip}">
+            <ion-icon name="play-skip-forward"></ion-icon>
+            <span id="voteskip-text" class="badge"></span>
+          </button>
+          <button id="togglesynch" title="${disableVideoSync}">
+            <ion-icon name="unlink"></ion-icon>
+          </button>
           <button class="collapsed" id="showmediaurl" title="${addVideoFromUrl}" data-toggle="collapse"
             data-target="#addfromurl" aria-expanded="false">
             <ion-icon name="add"></ion-icon>
@@ -72,14 +95,6 @@
               </div>
             </button>
             <div id="playlist-menu-dropdown" class="playlist-menu-dropdown" style="display: none;">
-              <button class="playlist-menu-item" id="voteskip" title="${voteForSkip}">
-                <ion-icon name="play-skip-forward"></ion-icon>
-                <span><span id="voteskip-text">${voteForSkip}</span> <span class="hotkey-hint">(Alt-S)</span></span>
-              </button>
-              <button class="playlist-menu-item" id="togglesynch" title="${disableVideoSync}">
-                <ion-icon name="unlink"></ion-icon>
-                <span>${disableVideoSync} <span class="hotkey-hint">(Alt-U)</span></span>
-              </button>
               <button class="collapsed playlist-menu-item" id="showcustomembed" data-toggle="collapse"
                 data-target="#customembed" aria-expanded="false">
                 <ion-icon name="code"></ion-icon>

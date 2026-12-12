@@ -778,6 +778,10 @@ class Main {
 				}
 				var item = data.addVideo.item;
 				item.author = client.name;
+				// proxy usage can only be approved later by admin
+				item.proxyAllowed = null;
+				item.proxyRequestedBy = null;
+				item.proxySizeBytes = null;
 				final localIpPort = '$localIp:$port';
 				if (item.url.contains(localIpPort)) {
 					final newUrl = item.url.replace(localIpPort, '$globalIp:$port');
@@ -1072,12 +1076,72 @@ class Main {
 				broadcastItemEdit(item);
 				if (edit.cacheSubs == true) cacheItemSubs(client, item.url);
 
+			case ProxyRequest:
+				final url = data.proxyRequest.url;
+				final item = videoList.find(item -> item.url == url) ?? return;
+				if (item.proxyAllowed != null) {
+					send(client, {
+						type: ProxyApproval,
+						proxyApproval: {url: url, approved: item.proxyAllowed}
+					});
+					return;
+				}
+				// do not spam admins/everyone, but allow asking again after a minute
+				final lastRequest = pendingProxyRequests[url];
+				if (lastRequest != null && Timer.stamp() - lastRequest < 60) return;
+				pendingProxyRequests[url] = Timer.stamp();
+				if (!clients.exists(c -> c.isAdmin)) {
+					broadcast({
+						type: ProxyUnavailable,
+						proxyUnavailable: {url: url, title: item.title}
+					});
+				}
+				if (item.proxyRequestedBy != null) return;
+				final requestedBy = client.name;
+				getRemoteFileSize(url, size -> {
+					// item can be removed while waiting for size
+					final item = videoList.find(item -> item.url == url) ?? return;
+					if (item.proxyRequestedBy != null) return;
+					item.proxyRequestedBy = requestedBy;
+					item.proxySizeBytes = size;
+					// everyone keeps item info in sync, only admins show approval button
+					broadcast({
+						type: ProxyRequest,
+						proxyRequest: {
+							url: url,
+							requestedBy: requestedBy,
+							sizeBytes: size
+						}
+					});
+				});
+
+			case ProxyUnavailable: // server -> clients only
+
+			case ProxyApproval:
+				if (!client.isAdmin) return;
+				final url = data.proxyApproval.url;
+				final item = videoList.find(item -> item.url == url) ?? return;
+				item.proxyAllowed = data.proxyApproval.approved;
+				pendingProxyRequests.remove(url);
+				broadcast({
+					type: ProxyApproval,
+					proxyApproval: {url: url, approved: item.proxyAllowed}
+				});
+				final decision = item.proxyAllowed ? "approved" : "denied";
+				for (admin in clients.filter(c -> c.isAdmin)) {
+					serverMessage(admin, '${client.name} $decision proxy playback for "${item.title}".');
+				}
+
 			case ClearChat:
 				if (!checkPermission(client, ClearChatPerm)) return;
 				messages.resize(0);
 				broadcast(data);
 
 			case ClearPlaylist:
+				if (!client.isLeader) {
+					serverMessage(client, "Only the leader can clear the playlist.");
+					return;
+				}
 				if (isPlaylistLockedFor(client)) return;
 				if (!checkPermission(client, RemoveVideoPerm)) return;
 				resetSkipVote();
@@ -1337,6 +1401,8 @@ class Main {
 	}
 
 	final cacheCancelers:Map<String, () -> Void> = [];
+	/** Item url -> time of last proxy approval request sent to admins. **/
+	final pendingProxyRequests:Map<String, Float> = [];
 
 	function cancelCache(url:String):Void {
 		final cancel = cacheCancelers[url] ?? return;
@@ -1525,6 +1591,26 @@ class Main {
 
 	public function hasPlaylistUrl(url:String):Bool {
 		return videoList.exists(item -> item.url == url || item.subs == url);
+	}
+
+	/** Remote file size in bytes via `HEAD` (or 1-byte range request), `0` if unknown. **/
+	function getRemoteFileSize(url:String, callback:(size:Float) -> Void):Void {
+		final fetchSize:js.lib.Promise<Float> = js.Syntax.code("(async (url) => {
+			const signal = AbortSignal.timeout(8000);
+			try {
+				const head = await fetch(url, {method: 'HEAD', signal});
+				const len = Number(head.headers.get('content-length'));
+				if (head.ok && len > 0) return len;
+			} catch (e) {}
+			const ctrl = new AbortController();
+			setTimeout(() => ctrl.abort(), 8000);
+			const res = await fetch(url, {headers: {Range: 'bytes=0-0'}, signal: ctrl.signal});
+			const range = res.headers.get('content-range');
+			ctrl.abort();
+			const total = range ? Number(range.split('/')[1]) : 0;
+			return total > 0 ? total : 0;
+		})({0})", url);
+		fetchSize.then(size -> callback(size), err -> callback(0));
 	}
 
 	function broadcastItemEdit(item:VideoItem):Void {

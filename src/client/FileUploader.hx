@@ -38,7 +38,7 @@ class FileUploader {
 				return;
 			}
 			final url = data.url;
-			getFileDuration(file, duration -> {
+			getFileDuration(file, title, duration -> {
 				if (duration == 0 || Math.isNaN(duration) || !Math.isFinite(duration)) {
 					main.serverMessage(Lang.get("addVideoError"), true, false);
 					return;
@@ -50,20 +50,33 @@ class FileUploader {
 		});
 	}
 
-	function getFileDuration(file:File, callback:(duration:Float) -> Void):Void {
+	function getFileDuration(file:File, title:String, callback:(duration:Float) -> Void):Void {
 		final objUrl = URL.createObjectURL(file);
 		final video = document.createVideoElement();
 		video.preload = "metadata";
 		video.muted = true;
+		function onNativeFail():Void {
+			// containers like avi cannot be opened natively, try playsvideo
+			if (!client.players.PlaysVideo.isPlaysVideoItem(file.name, title)) {
+				URL.revokeObjectURL(objUrl);
+				callback(0);
+				return;
+			}
+			client.players.PlaysVideo.probeDuration(objUrl, duration -> {
+				URL.revokeObjectURL(objUrl);
+				callback(duration);
+			});
+		}
 		video.onloadedmetadata = () -> {
 			final duration = video.duration;
+			if (duration == 0 || Math.isNaN(duration) || !Math.isFinite(duration)) {
+				onNativeFail();
+				return;
+			}
 			URL.revokeObjectURL(objUrl);
 			callback(duration);
 		}
-		video.onerror = e -> {
-			URL.revokeObjectURL(objUrl);
-			callback(0);
-		}
+		video.onerror = e -> onNativeFail();
 		video.src = objUrl;
 	}
 

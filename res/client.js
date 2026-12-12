@@ -239,6 +239,22 @@ Lambda.exists = function(it,f) {
 	}
 	return false;
 };
+Lambda.count = function(it,pred) {
+	var n = 0;
+	if(pred == null) {
+		var _ = $getIterator(it);
+		while(_.hasNext()) {
+			_.next();
+			++n;
+		}
+	} else {
+		var x = $getIterator(it);
+		while(x.hasNext()) if(pred(x.next())) {
+			++n;
+		}
+	}
+	return n;
+};
 Lambda.find = function(it,f) {
 	var v = $getIterator(it);
 	while(v.hasNext()) {
@@ -508,7 +524,7 @@ _$Types_VideoItemTools.isPlayable = function(item) {
 	return true;
 };
 _$Types_VideoItemTools.withUrl = function(item,url) {
-	return { url : url, title : item.title, author : item.author, duration : item.duration, subs : item.subs, voiceOverTrack : item.voiceOverTrack, isTemp : item.isTemp, doCache : item.doCache, isIncomplete : item.isIncomplete, playerType : item.playerType};
+	return { url : url, title : item.title, author : item.author, duration : item.duration, subs : item.subs, voiceOverTrack : item.voiceOverTrack, isTemp : item.isTemp, doCache : item.doCache, isIncomplete : item.isIncomplete, proxyAllowed : item.proxyAllowed, proxyRequestedBy : item.proxyRequestedBy, proxySizeBytes : item.proxySizeBytes, playerType : item.playerType};
 };
 var VideoList = function() {
 	this.items = [];
@@ -521,6 +537,9 @@ VideoList.prototype = {
 			i = 0;
 		}
 		this.pos = i;
+	}
+	,find: function(f) {
+		return Lambda.find(this.items,f);
 	}
 	,findIndex: function(f) {
 		return Lambda.findIndex(this.items,f);
@@ -716,11 +735,11 @@ client_Buttons.init = function(main) {
 			}
 			main.isSyncActive = false;
 			icon.style.color = "rgba(238, 72, 67, 0.75)";
-			playlistMenuBtn.classList.add("danger");
+			toggleSynch.classList.add("danger");
 		} else {
 			main.isSyncActive = true;
 			icon.style.color = "";
-			playlistMenuBtn.classList.remove("danger");
+			toggleSynch.classList.remove("danger");
 			main.send({ type : "UpdatePlaylist"});
 		}
 		client_Buttons.updateToggleSynchBtn(main);
@@ -1746,7 +1765,7 @@ client_FileUploader.prototype = {
 				return;
 			}
 			var url = data.url;
-			_gthis.getFileDuration(file,function(duration) {
+			_gthis.getFileDuration(file,title,function(duration) {
 				if(duration == 0 || isNaN(duration) || !isFinite(duration)) {
 					_gthis.main.serverMessage(Lang.get("addVideoError"),true,false);
 					return;
@@ -1757,19 +1776,33 @@ client_FileUploader.prototype = {
 			});
 		});
 	}
-	,getFileDuration: function(file,callback) {
+	,getFileDuration: function(file,title,callback) {
 		var objUrl = URL.createObjectURL(file);
 		var video = window.document.createElement("video");
 		video.preload = "metadata";
 		video.muted = true;
+		var onNativeFail = function() {
+			if(!client_players_PlaysVideo.isPlaysVideoItem(file.name,title)) {
+				URL.revokeObjectURL(objUrl);
+				callback(0);
+				return;
+			}
+			client_players_PlaysVideo.probeDuration(objUrl,function(duration) {
+				URL.revokeObjectURL(objUrl);
+				callback(duration);
+			});
+		};
 		video.onloadedmetadata = function() {
 			var duration = video.duration;
+			if(duration == 0 || isNaN(duration) || !isFinite(duration)) {
+				onNativeFail();
+				return;
+			}
 			URL.revokeObjectURL(objUrl);
 			callback(duration);
 		};
 		video.onerror = function(e) {
-			URL.revokeObjectURL(objUrl);
-			callback(0);
+			onNativeFail();
 		};
 		video.src = objUrl;
 	}
@@ -1814,7 +1847,7 @@ client_FileUploader.prototype = {
 			try {
 				data = JSON.parse(request.responseText);
 			} catch( _g ) {
-				haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/FileUploader.hx", lineNumber : 112, className : "client.FileUploader", methodName : "uploadFullFile"});
+				haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/FileUploader.hx", lineNumber : 125, className : "client.FileUploader", methodName : "uploadFullFile"});
 				sendProgress("Canceled",0);
 				return;
 			}
@@ -2063,6 +2096,8 @@ client_JsApi.fireVideoRemoveEvents = function(item) {
 };
 var client_Main = function() {
 	this.matchSimpleDate = new EReg("^-?([0-9]+d)?([0-9]+h)?([0-9]+m)?([0-9]+s?)?$","");
+	this.isCompatMenuInited = false;
+	this.proxyApprovalCards = new haxe_ds_StringMap();
 	this.activeUploads = new haxe_ds_StringMap();
 	this.urlMask = new EReg("\\${([0-9]+)-([0-9]+)}","g");
 	this.isPageVisible = true;
@@ -2138,6 +2173,15 @@ var client_Main = function() {
 client_Main.__name__ = true;
 client_Main.main = function() {
 	new client_Main();
+};
+client_Main.formatBytes = function(bytes) {
+	var units = ["B","KB","MB","GB","TB"];
+	var i = 0;
+	while(bytes >= 1024 && i < units.length - 1) {
+		bytes /= 1024;
+		++i;
+	}
+	return "" + (i == 0 ? "" + Math.round(bytes) : "" + Math.round(bytes * 10) / 10) + " " + units[i];
 };
 client_Main.isTempChecked = function(checkbox) {
 	if(checkbox == null) {
@@ -2324,8 +2368,10 @@ client_Main.prototype = {
 			_gthis.toggleLeaderAndPause();
 			e.preventDefault();
 		};
-		window.document.querySelector("#voteskip").onclick = function(e) {
+		var voteSkip = window.document.querySelector("#voteskip");
+		voteSkip.onclick = function(e) {
 			_gthis.hasSeenSkipVote = true;
+			voteSkip.classList.remove("flash");
 			if(_gthis.player.isListEmpty()) {
 				return;
 			}
@@ -2559,6 +2605,14 @@ client_Main.prototype = {
 		}
 		return this.isVideoEnabled;
 	}
+	,toggleCompatMode: function() {
+		if(this.player.getPlayerType() != "RawType") {
+			this.serverMessage(Lang.get("compatModeUnsupported"));
+			return;
+		}
+		this.serverMessage(Lang.get(this.player.rawPlayer.toggleCompatMode() ? "compatModeOn" : "compatModeOff"));
+		this.refreshPlayer();
+	}
 	,refreshPlayer: function() {
 		this.player.refresh();
 	}
@@ -2585,7 +2639,7 @@ client_Main.prototype = {
 		var data = JSON.parse(e.data);
 		if(this.config != null && this.config.isVerbose) {
 			var t = data.type;
-			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 607, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
+			haxe_Log.trace("Event: " + data.type,{ fileName : "src/client/Main.hx", lineNumber : 621, className : "client.Main", methodName : "onMessage", customParams : [Reflect.field(data,t.charAt(0).toLowerCase() + HxOverrides.substr(t,1,null))]});
 		}
 		client_JsApi.fireEvents(data);
 		switch(data.type) {
@@ -2603,6 +2657,7 @@ client_Main.prototype = {
 		case "ClearPlaylist":
 			this.resetSkipVoteUi();
 			this.player.clearItems();
+			this.updateCompatBtn(false);
 			this.updateServerPauseUi();
 			if(this.player.isListEmpty()) {
 				this.player.pause();
@@ -2732,11 +2787,32 @@ client_Main.prototype = {
 		case "Progress":
 			this.onProgressEvent(data);
 			break;
+		case "ProxyApproval":
+			var approval = data.proxyApproval;
+			this.player.setItemProxyAllowed(approval.url,approval.approved);
+			this.updateCompatBtn(false);
+			break;
+		case "ProxyRequest":
+			var req = data.proxyRequest;
+			var item = Lambda.find(this.player.getItems(),function(item) {
+				return item.url == req.url;
+			});
+			if(item != null) {
+				item.proxyRequestedBy = req.requestedBy;
+				item.proxySizeBytes = req.sizeBytes;
+			}
+			this.updateCompatBtn(true);
+			break;
+		case "ProxyUnavailable":
+			var info = data.proxyUnavailable;
+			this.showInfoPopup(StringTools.replace(Lang.get("proxyUnavailableText"),"$TITLE",info.title),20000);
+			break;
 		case "RemoveVideo":
 			var tmp = this.player.getCurrentItem();
 			var isCurrent = (tmp != null ? tmp.url : null) == data.removeVideo.url;
 			this.cancelUpload(data.removeVideo.url);
 			this.player.removeItem(data.removeVideo.url);
+			this.updateCompatBtn(false);
 			if(isCurrent) {
 				this.resetSkipVoteUi();
 			}
@@ -2810,14 +2886,13 @@ client_Main.prototype = {
 			}
 			this.skipVoteCount = data.skipVideoStats.voted;
 			this.skipVoteRequired = data.skipVideoStats.required;
-			var tmp = "" + ("(" + this.skipVoteCount + "/" + this.skipVoteRequired + ")") + " ";
-			var tmp1 = Lang.get("voteForSkip");
-			window.document.querySelector("#voteskip-text").textContent = tmp + tmp1;
-			var indicator = window.document.querySelector("#playlist-menu-indicator");
-			var dropdown = window.document.querySelector("#playlist-menu-dropdown");
-			if(!this.hasSeenSkipVote && dropdown.style.display == "none") {
-				indicator.style.display = "";
-			}
+			var stat = "" + this.skipVoteCount + "/" + this.skipVoteRequired;
+			var tmp = this.skipVoteCount > 0 ? stat : "";
+			window.document.querySelector("#voteskip-text").textContent = tmp;
+			var tmp = "" + Lang.get("voteForSkip") + " (" + stat;
+			window.document.querySelector("#voteskip").title = tmp + ") (Alt-S)";
+			var tmp = !this.hasSeenSkipVote && this.skipVoteCount > 0;
+			window.document.querySelector("#voteskip").classList.toggle("flash",tmp);
 			break;
 		case "ToggleItemType":
 			this.player.toggleItemType(data.toggleItemType.pos);
@@ -2832,9 +2907,11 @@ client_Main.prototype = {
 			if(this.personal.group != oldGroup) {
 				this.onUserGroupChanged();
 			}
+			this.setLeaderButton((this.personal.group & 4) != 0);
 			break;
 		case "UpdatePlaylist":
 			this.player.setItems(data.updatePlaylist.videoList);
+			this.updateCompatBtn(false);
 			break;
 		case "VideoLoaded":
 			this.resetSkipVoteUi();
@@ -3004,6 +3081,7 @@ client_Main.prototype = {
 			adminMenu.style.display = "none";
 		}
 		window.document.body.classList.toggle("is-admin",(this.personal.group & 8) != 0);
+		this.updateCompatBtn(true);
 		window.document.querySelector("#mediaurl-upload").style.display = (this.personal.group & 8) != 0 ? "" : "none";
 		var checkboxCache = window.document.querySelector("#cache-on-server");
 		checkboxCache.checked = (this.personal.group & 8) != 0 && checkboxCache.checked;
@@ -3176,6 +3254,207 @@ client_Main.prototype = {
 		this.scrollChatToEnd();
 		return div;
 	}
+	,getProxyRequestedItems: function() {
+		var _this = this.player.getItems();
+		var _g = [];
+		var _g1 = 0;
+		while(_g1 < _this.length) {
+			var v = _this[_g1];
+			++_g1;
+			if(v.proxyRequestedBy != null) {
+				_g.push(v);
+			}
+		}
+		return _g;
+	}
+	,updateCompatBtn: function(isNew) {
+		var _gthis = this;
+		var wrap = window.document.querySelector("#compat-wrap");
+		var btn = window.document.querySelector("#compatbtn");
+		var menu = window.document.querySelector("#compat-menu");
+		var items = (this.personal.group & 8) != 0 ? this.getProxyRequestedItems() : [];
+		var _g = [];
+		var _g1 = 0;
+		while(_g1 < items.length) _g.push(items[_g1++].url);
+		var h = this.proxyApprovalCards.h;
+		var _g_keys = Object.keys(h);
+		var _g_length = _g_keys.length;
+		var _g_current = 0;
+		while(_g_current < _g_length) {
+			var key = _g_keys[_g_current++];
+			if(_g.indexOf(key) != -1) {
+				continue;
+			}
+			h[key].remove();
+			var _this = this.proxyApprovalCards;
+			if(Object.prototype.hasOwnProperty.call(_this.h,key)) {
+				delete(_this.h[key]);
+			}
+		}
+		var _g = 0;
+		while(_g < items.length) {
+			var item = items[_g];
+			++_g;
+			var tmp = this.proxyApprovalCards.h[item.url];
+			if(tmp == null) {
+				continue;
+			}
+			var newCard = this.createProxyApprovalCard(item);
+			tmp.replaceWith(newCard);
+			this.proxyApprovalCards.h[item.url] = newCard;
+		}
+		var isRaw = this.player.getPlayerType() == "RawType";
+		var isCompat = isRaw && this.player.rawPlayer.isCompatActive();
+		var _g = [];
+		var _g1 = 0;
+		var _g2 = items;
+		while(_g1 < _g2.length) {
+			var v = _g2[_g1];
+			++_g1;
+			if(v.proxyAllowed == null) {
+				_g.push(v);
+			}
+		}
+		var pending = _g.length;
+		wrap.style.display = (this.personal.group & 8) != 0 || isRaw ? "" : "none";
+		btn.classList.toggle("active",isCompat);
+		btn.title = Lang.get(isCompat ? "compatSwitchToNative" : "compatSwitchToCompat");
+		btn.querySelector(".badge").textContent = pending > 0 ? "" + pending : "";
+		if(isNew && pending > 0) {
+			btn.classList.add("flash");
+		}
+		var toggleItem = window.document.querySelector("#compat-toggle");
+		toggleItem.disabled = !isRaw;
+		toggleItem.querySelector("span").textContent = Lang.get(isCompat ? "compatSwitchToNative" : "compatSwitchToCompat");
+		var requestsItem = window.document.querySelector("#compat-requests");
+		var tmp = Lang.get("proxyRequests");
+		requestsItem.querySelector("span").textContent = tmp + (" (" + items.length + ")");
+		btn.onclick = function(e) {
+			e.stopPropagation();
+			btn.classList.remove("flash");
+			if(items.length == 0) {
+				if(isRaw) {
+					_gthis.toggleCompatMode();
+				}
+				return;
+			}
+			menu.style.display = menu.style.display == "none" ? "" : "none";
+		};
+		toggleItem.onclick = function(_) {
+			menu.style.display = "none";
+			_gthis.toggleCompatMode();
+		};
+		requestsItem.onclick = function(_) {
+			menu.style.display = "none";
+			_gthis.toggleProxyApprovalCards();
+		};
+		if(!this.isCompatMenuInited) {
+			this.isCompatMenuInited = true;
+			window.document.addEventListener("click",function(e) {
+				if(!wrap.contains(e.target)) {
+					menu.style.display = "none";
+				}
+			});
+		}
+	}
+	,toggleProxyApprovalCards: function() {
+		if(Lambda.count(this.proxyApprovalCards) > 0) {
+			var h = this.proxyApprovalCards.h;
+			var card_keys = Object.keys(h);
+			var card_length = card_keys.length;
+			var card_current = 0;
+			while(card_current < card_length) h[card_keys[card_current++]].remove();
+			this.proxyApprovalCards.h = Object.create(null);
+			return;
+		}
+		var _g = 0;
+		var _g1 = this.getProxyRequestedItems();
+		while(_g < _g1.length) {
+			var item = _g1[_g];
+			++_g;
+			var card = this.createProxyApprovalCard(item);
+			this.getPopupStack().appendChild(card);
+			this.proxyApprovalCards.h[item.url] = card;
+		}
+	}
+	,flashCompatBtn: function() {
+		window.document.querySelector("#compatbtn").classList.add("flash");
+	}
+	,createProxyApprovalCard: function(item) {
+		var _gthis = this;
+		var url = item.url;
+		var host;
+		try {
+			host = new URL(url).hostname;
+		} catch( _g ) {
+			host = url;
+		}
+		var tmp = item.proxySizeBytes;
+		var size = tmp != null ? tmp : 0;
+		var duration = item.duration;
+		var a = this.clients.length;
+		var viewers = a < 1 ? 1 : a;
+		var unknown = Lang.get("unknown");
+		var sizeText = size > 0 ? client_Main.formatBytes(size) : unknown;
+		var mbps = size > 0 && duration > 0 ? size * 8 / duration / 1e6 : 0.0;
+		var bitrateText = mbps > 0 ? "" + Math.round(mbps * 10) / 10 + " Mbps" : unknown;
+		var hourText = mbps > 0 ? client_Main.formatBytes(mbps * 1e6 / 8 * 3600) : unknown;
+		var totalText = size > 0 ? client_Main.formatBytes(size * viewers) : unknown;
+		var text = Lang.get("proxyApprovalText");
+		var tmp = item.proxyRequestedBy;
+		var text1 = StringTools.htmlEscape(StringTools.replace(StringTools.replace(StringTools.replace(text,"$NAME",tmp != null ? tmp : "?"),"$TITLE",item.title),"$HOST",host));
+		var _g = item.proxyAllowed;
+		var status = _g == null ? "pending" : _g ? "approved" : "denied";
+		var statusText = StringTools.htmlEscape(Lang.get("proxyStatus_" + status));
+		var card = client_Utils.nodeFromString("<div class=\"popup-card proxy-approval proxy-" + status + "\" role=\"alertdialog\">\n\t\t\t\t<button class=\"popup-close\" title=\"" + StringTools.htmlEscape(Lang.get("dismiss")) + "\"><ion-icon name=\"close\"></ion-icon></button>\n\t\t\t\t<strong>" + StringTools.htmlEscape(Lang.get("proxyApprovalTitle")) + "</strong>\n\t\t\t\t<p>" + text1 + "</p>\n\t\t\t\t<ul>\n\t\t\t\t\t<li>" + StringTools.htmlEscape(Lang.get("proxyCostSize")) + ": <b>" + StringTools.htmlEscape(sizeText) + "</b></li>\n\t\t\t\t\t<li>" + StringTools.htmlEscape(Lang.get("proxyCostBitrate")) + ": <b>" + StringTools.htmlEscape(bitrateText) + "</b>, " + StringTools.htmlEscape(StringTools.replace(Lang.get("proxyCostPerHour"),"$SIZE",hourText)) + "</li>\n\t\t\t\t\t<li>" + StringTools.htmlEscape(StringTools.replace(StringTools.replace(Lang.get("proxyCostTraffic"),"$VIEWERS","" + viewers),"$TOTAL",totalText)) + "</li>\n\t\t\t\t</ul>\n\t\t\t\t<p class=\"proxy-status\">" + StringTools.htmlEscape(Lang.get("proxyStatus")) + ": <b>" + statusText + "</b></p>\n\t\t\t\t<div class=\"proxy-approval-buttons\">\n\t\t\t\t\t<button class=\"proxy-approve\">" + StringTools.htmlEscape(Lang.get("approve")) + "</button>\n\t\t\t\t\t<button class=\"proxy-deny\">" + StringTools.htmlEscape(Lang.get("deny")) + "</button>\n\t\t\t\t</div>\n\t\t\t</div>");
+		var approveBtn = card.querySelector(".proxy-approve");
+		var denyBtn = card.querySelector(".proxy-deny");
+		approveBtn.disabled = item.proxyAllowed == true;
+		denyBtn.disabled = item.proxyAllowed == false;
+		approveBtn.onclick = function(_) {
+			approveBtn.disabled = true;
+			denyBtn.disabled = true;
+			_gthis.send({ type : "ProxyApproval", proxyApproval : { url : url, approved : true}});
+		};
+		denyBtn.onclick = function(_) {
+			approveBtn.disabled = true;
+			denyBtn.disabled = true;
+			_gthis.send({ type : "ProxyApproval", proxyApproval : { url : url, approved : false}});
+		};
+		card.querySelector(".popup-close").onclick = function(_) {
+			card.remove();
+			var _this = _gthis.proxyApprovalCards;
+			if(Object.prototype.hasOwnProperty.call(_this.h,url)) {
+				delete(_this.h[url]);
+				return true;
+			} else {
+				return false;
+			}
+		};
+		return card;
+	}
+	,getPopupStack: function() {
+		var stack = window.document.getElementById("popup-stack");
+		if(stack != null) {
+			return stack;
+		}
+		stack = window.document.createElement("div");
+		stack.id = "popup-stack";
+		window.document.body.appendChild(stack);
+		return stack;
+	}
+	,showInfoPopup: function(text,timeoutMs) {
+		var card = client_Utils.nodeFromString("<div class=\"popup-card\" role=\"alert\">\n\t\t\t\t<button class=\"popup-close\" title=\"" + StringTools.htmlEscape(Lang.get("dismiss"),true) + "\"><ion-icon name=\"close\"></ion-icon></button>\n\t\t\t\t<p>" + StringTools.htmlEscape(text) + "</p>\n\t\t\t</div>");
+		card.querySelector(".popup-close").onclick = function(_) {
+			card.remove();
+		};
+		this.getPopupStack().appendChild(card);
+		if(timeoutMs != null) {
+			haxe_Timer.delay(function() {
+				card.remove();
+			},timeoutMs);
+		}
+	}
 	,updateUserList: function() {
 		window.document.querySelector("#usercount").textContent = this.clients.length + " " + Lang.get("online");
 		window.document.title = this.getPageTitle();
@@ -3313,8 +3592,8 @@ client_Main.prototype = {
 		this.hasSeenSkipVote = false;
 		this.skipVoteCount = 0;
 		this.skipVoteRequired = 0;
-		window.document.querySelector("#voteskip-text").textContent = Lang.get("voteForSkip");
-		window.document.querySelector("#playlist-menu-indicator").style.display = "none";
+		window.document.querySelector("#voteskip-text").textContent = "";
+		window.document.querySelector("#voteskip").classList.remove("flash");
 	}
 	,updatePauseState: function(paused,pausedByServer) {
 		if(pausedByServer == null) {
@@ -3489,6 +3768,9 @@ client_Main.prototype = {
 			case "/clear":
 				this.send({ type : "ClearChat"});
 				return true;
+			case "/compat":
+				this.toggleCompatMode();
+				return true;
 			case "/crash":
 				this.send({ type : "CrashTest"});
 				return true;
@@ -3603,6 +3885,7 @@ client_Main.prototype = {
 	}
 	,setLeaderButton: function(flag) {
 		window.document.querySelector("#leader_btn").classList.toggle("success-bg",flag);
+		window.document.querySelector("#clearplaylist").style.display = flag ? "" : "none";
 	}
 	,setPlaylistLock: function(isOpen) {
 		this.isPlaylistOpen = isOpen;
@@ -3808,6 +4091,16 @@ client_Player.prototype = {
 		itemEl.appendChild(form);
 		subsInput.focus();
 	}
+	,setItemProxyAllowed: function(url,approved) {
+		var tmp = this.videoList.find(function(item) {
+			return item.url == url;
+		});
+		if(tmp == null) {
+			return;
+		}
+		tmp.proxyAllowed = approved;
+		this.rawPlayer.onProxyApproval(tmp,approved);
+	}
 	,editItem: function(url,title,subs) {
 		var pos = this.videoList.findIndex(function(item) {
 			return item.url == url;
@@ -3937,6 +4230,7 @@ client_Player.prototype = {
 		}
 		client_JsApi.fireVideoChangeEvents(item);
 		this.updateTitle();
+		this.main.updateCompatBtn(false);
 	}
 	,setExternalAudioTrack: function(item) {
 		var _gthis = this;
@@ -3958,7 +4252,7 @@ client_Player.prototype = {
 			return _gthis.isAudioTrackLoaded = true;
 		};
 		this.audioTrack.onerror = function(e) {
-			haxe_Log.trace(e,{ fileName : "src/client/Player.hx", lineNumber : 318, className : "client.Player", methodName : "setExternalAudioTrack"});
+			haxe_Log.trace(e,{ fileName : "src/client/Player.hx", lineNumber : 325, className : "client.Player", methodName : "setExternalAudioTrack"});
 			_gthis.audioTrack.oncanplay = null;
 			_gthis.audioTrack.onerror = null;
 			_gthis.isAudioTrackLoaded = false;
@@ -4010,6 +4304,7 @@ client_Player.prototype = {
 		this.player.removeVideo();
 		this.updateTitle();
 		this.setPauseIndicator(false);
+		this.main.updateCompatBtn(false);
 	}
 	,updateTitle: function() {
 		var baseTitle;
@@ -4550,7 +4845,7 @@ client_Player.prototype = {
 			}
 		};
 		http.onError = function(msg) {
-			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 820, className : "client.Player", methodName : "skipAd"});
+			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 828, className : "client.Player", methodName : "skipAd"});
 		};
 		http.request();
 	}
@@ -5015,6 +5310,8 @@ client_players_Iframe.prototype = {
 	}
 };
 var client_players_Raw = function(main,player) {
+	this.proxyAskedUrls = [];
+	this.isEngineUnavailable = false;
 	this.isHlsPluginLoaded = false;
 	this.playAllowed = true;
 	this.matchName = new EReg("^(.+)\\.(.+)","");
@@ -5025,6 +5322,17 @@ var client_players_Raw = function(main,player) {
 	this.player = player;
 };
 client_players_Raw.__name__ = true;
+client_players_Raw.getProxyUrl = function(url) {
+	var encoded = encodeURI(url);
+	return $global.location.origin + "/proxy?url=" + encoded;
+};
+client_players_Raw.getHost = function(url) {
+	try {
+		return new URL(url,$global.location.href).hostname;
+	} catch( _g ) {
+		return url;
+	}
+};
 client_players_Raw.prototype = {
 	getPlayerType: function() {
 		return "RawType";
@@ -5066,12 +5374,23 @@ client_players_Raw.prototype = {
 		this.titleInput.value = "";
 		var subs = StringTools.trim(this.subsInput.value);
 		this.subsInput.value = "";
-		this.getVideoDuration(url,isHls,function(duration) {
+		this.getVideoDurationWithFallback(url,isHls,function(duration) {
 			if(duration == 0) {
 				callback({ duration : duration});
 				return;
 			}
 			callback({ duration : duration, title : title, subs : subs});
+		});
+	}
+	,getVideoDurationWithFallback: function(url,isHls,callback) {
+		var _gthis = this;
+		this.getVideoDuration(url,isHls,function(duration) {
+			var isValid = duration > 0 && isFinite(duration);
+			if(isValid || isHls || _gthis.isEngineUnavailable) {
+				callback(isValid ? duration : 0);
+				return;
+			}
+			client_players_PlaysVideo.probeDuration(_gthis.getPlaysVideoUrl(_gthis.main.tryLocalIp(url)),callback);
 		});
 	}
 	,getVideoDuration: function(url,isHls,callback,isAnonCrossOrigin) {
@@ -5154,25 +5473,80 @@ client_players_Raw.prototype = {
 		hls.attachMedia(video);
 		return hls;
 	}
+	,isEngineItem: function(item) {
+		if(this.isEngineUnavailable) {
+			return false;
+		}
+		var url = item.url;
+		if(this.engineFailedUrl == url) {
+			return false;
+		}
+		if(this.forcedEngineUrl == url || this.nativeFailedUrl == url) {
+			return true;
+		}
+		return client_players_PlaysVideo.isPlaysVideoItem(url,item.title);
+	}
+	,getPlaysVideoUrl: function(url) {
+		var location = $global.location;
+		var uri;
+		try {
+			uri = new URL(url,location.href);
+		} catch( _g ) {
+			return url;
+		}
+		if(uri.protocol == "blob:" || uri.protocol == "data:") {
+			return uri.href;
+		}
+		var isSameHost = uri.hostname == location.hostname || uri.hostname == this.main.host || uri.hostname == this.main.globalIp;
+		if(uri.origin == location.origin || isSameHost && uri.port == location.port) {
+			return location.origin + uri.pathname + uri.search;
+		}
+		uri.hash = "";
+		return uri.href;
+	}
 	,loadVideo: function(item) {
 		var _gthis = this;
 		var url = this.main.tryLocalIp(item.url);
 		var isHls = this.isHlsItem(url,item.title);
+		this.pendingItem = item;
 		if(isHls && !this.isHlsPluginLoaded) {
 			this.loadHlsPlugin(function() {
+				if(_gthis.pendingItem != item) {
+					return;
+				}
 				_gthis.loadVideo(item);
 			});
 			return;
 		}
+		var useEngine = !isHls && this.isEngineItem(item);
+		if(useEngine && !client_players_PlaysVideo.isLoaded()) {
+			client_players_PlaysVideo.load(function(isLoaded) {
+				if(_gthis.pendingItem != item) {
+					return;
+				}
+				if(!isLoaded) {
+					_gthis.isEngineUnavailable = true;
+					_gthis.main.serverMessage(Lang.get("playsVideoLoadError"));
+				}
+				_gthis.loadVideo(item);
+			});
+			return;
+		}
+		this.pendingItem = null;
+		this.hideNoAudioPopup();
 		if(this.audioCtx != null) {
 			this.removeVideo();
 		}
+		this.loadedItem = item;
+		this.destroyEngine();
 		if(this.video != null) {
 			var tmp = this.hls;
 			if(tmp != null) {
 				tmp.detachMedia();
 			}
-			this.video.src = url;
+			if(!useEngine) {
+				this.video.src = url;
+			}
 			var i = this.video.children.length;
 			while(i-- > 0) {
 				var child = this.video.children[i];
@@ -5184,7 +5558,9 @@ client_players_Raw.prototype = {
 			this.video = window.document.createElement("video");
 			this.video.id = "videoplayer";
 			this.video.setAttribute("playsinline","");
-			this.video.src = url;
+			if(!useEngine) {
+				this.video.src = url;
+			}
 			this.video.oncanplaythrough = ($_=this.player,$bind($_,$_.onCanBePlayed));
 			this.video.onseeking = ($_=this.player,$bind($_,$_.onSetTime));
 			this.video.onplay = function(e) {
@@ -5193,6 +5569,8 @@ client_players_Raw.prototype = {
 			};
 			this.video.onpause = ($_=this.player,$bind($_,$_.onPause));
 			this.video.onratechange = ($_=this.player,$bind($_,$_.onRateChange));
+			this.video.onerror = $bind(this,this.onVideoError);
+			this.video.addEventListener("timeupdate",$bind(this,this.checkNoAudio));
 			if(!this.main.isAutoplayAllowed()) {
 				this.video.muted = true;
 			}
@@ -5200,9 +5578,259 @@ client_players_Raw.prototype = {
 		}
 		if(isHls) {
 			this.hls = this.initHlsSource(this.video,url,this.hls);
+		} else if(useEngine) {
+			this.initEngine(item,url);
 		}
 		this.restartControlsHider();
 		this.loadSubs(item);
+	}
+	,initEngine: function(item,url) {
+		var _gthis = this;
+		var engineUrl = this.getPlaysVideoUrl(url);
+		client_players_PlaysVideo.checkAccess(engineUrl,function(isAllowed) {
+			if(_gthis.loadedItem != item || _gthis.engine != null) {
+				return;
+			}
+			if(isAllowed) {
+				_gthis.startEngine(item,engineUrl);
+				return;
+			}
+			if(item.proxyAllowed == true) {
+				_gthis.startEngine(item,client_players_Raw.getProxyUrl(engineUrl));
+				return;
+			}
+			var host;
+			try {
+				host = new URL(engineUrl).hostname;
+			} catch( _g ) {
+				host = engineUrl;
+			}
+			if(item.proxyAllowed == false) {
+				if(_gthis.proxyAskedUrls.indexOf(item.url) == -1) {
+					_gthis.proxyAskedUrls.push(item.url);
+				}
+				_gthis.main.serverMessage(StringTools.replace(Lang.get("playsVideoProxyDenied"),"$HOST",host));
+			} else {
+				if(_gthis.proxyAskedUrls.indexOf(item.url) == -1) {
+					_gthis.proxyAskedUrls.push(item.url);
+				}
+				_gthis.main.send({ type : "ProxyRequest", proxyRequest : { url : item.url}});
+			}
+			_gthis.onEngineError(item,"no CORS access");
+		});
+	}
+	,startEngine: function(item,engineUrl) {
+		var _gthis = this;
+		var engine;
+		try {
+			engine = client_players_PlaysVideo.create(this.video);
+		} catch( _g ) {
+			var _g1 = haxe_Exception.caught(_g);
+			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 293, className : "client.players.Raw", methodName : "startEngine"});
+			this.onEngineError(item,Std.string(_g1));
+			return;
+		}
+		this.engine = engine;
+		this.main.updateCompatBtn(false);
+		engine.addEventListener("error",function(e) {
+			if(_gthis.engine != engine) {
+				return;
+			}
+			var tmp = e.detail;
+			var tmp1 = tmp != null ? tmp.message : null;
+			_gthis.onEngineError(item,tmp1 != null ? tmp1 : "unknown error");
+		});
+		try {
+			engine.loadUrl(engineUrl);
+		} catch( _g ) {
+			var _g1 = haxe_Exception.caught(_g);
+			haxe_Log.trace(_g1,{ fileName : "src/client/players/Raw.hx", lineNumber : 304, className : "client.players.Raw", methodName : "startEngine"});
+			this.onEngineError(item,Std.string(_g1));
+		}
+	}
+	,onEngineError: function(item,message) {
+		var _gthis = this;
+		haxe_Log.trace("playsvideo error: " + message,{ fileName : "src/client/players/Raw.hx", lineNumber : 310, className : "client.players.Raw", methodName : "onEngineError"});
+		if(this.loadedItem != item) {
+			return;
+		}
+		this.destroyEngine();
+		this.engineFailedUrl = item.url;
+		if(this.forcedEngineUrl == item.url) {
+			this.forcedEngineUrl = null;
+		}
+		if(this.nativeFailedUrl != item.url) {
+			haxe_Timer.delay(function() {
+				if(_gthis.loadedItem == item) {
+					_gthis.loadVideo(item);
+				}
+			},0);
+			return;
+		}
+		this.main.serverMessage(StringTools.replace(Lang.get("playsVideoError"),"$ERROR",message));
+	}
+	,onVideoError: function() {
+		if(this.video == null || this.engine != null) {
+			return;
+		}
+		var item;
+		var tmp = this.loadedItem;
+		if(tmp != null) {
+			item = tmp;
+		} else {
+			return;
+		}
+		if(this.isHlsItem(item.url,item.title)) {
+			return;
+		}
+		var error;
+		var tmp = this.video.error;
+		if(tmp != null) {
+			error = tmp;
+		} else {
+			return;
+		}
+		var isUnsupported = error.code == 4 || error.code == 3;
+		if(!isUnsupported) {
+			return;
+		}
+		var url = this.main.tryLocalIp(item.url);
+		var absUrl;
+		try {
+			absUrl = new URL(url,$global.location.href).href;
+		} catch( _g ) {
+			absUrl = url;
+		}
+		if(this.video.src != url && this.video.src != absUrl) {
+			return;
+		}
+		if(this.nativeFailedUrl == item.url || this.engineFailedUrl == item.url) {
+			return;
+		}
+		if(this.isEngineUnavailable) {
+			return;
+		}
+		haxe_Log.trace("Native playback failed (code " + error.code + "), retrying with playsvideo",{ fileName : "src/client/players/Raw.hx", lineNumber : 340, className : "client.players.Raw", methodName : "onVideoError"});
+		this.nativeFailedUrl = item.url;
+		this.loadVideo(item);
+	}
+	,checkNoAudio: function() {
+		if(this.video == null || this.engine != null) {
+			return;
+		}
+		if(this.video.currentTime < 5 || this.video.paused) {
+			return;
+		}
+		var tmp = this.loadedItem;
+		if(tmp == null) {
+			return;
+		}
+		if(this.noAudioHintUrl == tmp.url) {
+			return;
+		}
+		if(tmp.voiceOverTrack != null && tmp.voiceOverTrack.length > 0) {
+			return;
+		}
+		if(this.isHlsItem(tmp.url,tmp.title)) {
+			return;
+		}
+		var el = this.video;
+		var audioBytes = el.webkitAudioDecodedByteCount;
+		var videoBytes = el.webkitVideoDecodedByteCount;
+		var mozHasAudio = el.mozHasAudio;
+		var hasNoAudio = false;
+		if(audioBytes != null && videoBytes != null) {
+			hasNoAudio = audioBytes == 0 && videoBytes > 0;
+		} else if(mozHasAudio != null) {
+			hasNoAudio = mozHasAudio == false;
+		}
+		this.noAudioHintUrl = tmp.url;
+		if(!hasNoAudio) {
+			return;
+		}
+		this.showNoAudioPopup();
+	}
+	,showNoAudioPopup: function() {
+		var _gthis = this;
+		this.hideNoAudioPopup();
+		var popup = client_Utils.nodeFromString("<div id=\"no-audio-popup\" role=\"alert\">\n\t\t\t\t<ion-icon name=\"volume-mute\"></ion-icon>\n\t\t\t\t<div class=\"no-audio-text\">\n\t\t\t\t\t<strong>" + StringTools.htmlEscape(Lang.get("noAudioTitle")) + "</strong>\n\t\t\t\t\t<span>" + StringTools.htmlEscape(Lang.get("noAudioText")) + "</span>\n\t\t\t\t</div>\n\t\t\t\t<button class=\"no-audio-fix\">" + StringTools.htmlEscape(Lang.get("noAudioFix")) + "</button>\n\t\t\t\t<button class=\"no-audio-close\" title=\"" + StringTools.htmlEscape(Lang.get("dismiss"),true) + "\"><ion-icon name=\"close\"></ion-icon></button>\n\t\t\t</div>");
+		popup.querySelector(".no-audio-fix").onclick = function(_) {
+			_gthis.hideNoAudioPopup();
+			_gthis.main.toggleCompatMode();
+		};
+		popup.querySelector(".no-audio-close").onclick = function(_) {
+			_gthis.hideNoAudioPopup();
+		};
+		this.playerEl.appendChild(popup);
+	}
+	,hideNoAudioPopup: function() {
+		var tmp = window.document.getElementById("no-audio-popup");
+		if(tmp != null) {
+			tmp.remove();
+		}
+	}
+	,onProxyApproval: function(item,approved) {
+		if(this.proxyAskedUrls.indexOf(item.url) == -1) {
+			var tmp;
+			if(approved) {
+				var tmp1 = this.player.getCurrentItem();
+				tmp = (tmp1 != null ? tmp1.url : null) != item.url;
+			} else {
+				tmp = true;
+			}
+			if(tmp || this.engine != null) {
+				return;
+			}
+			this.main.showInfoPopup(Lang.get("proxySoundAvailable"),20000);
+			this.main.flashCompatBtn();
+			return;
+		}
+		if(!approved) {
+			this.main.serverMessage(StringTools.replace(Lang.get("playsVideoProxyDenied"),"$HOST",client_players_Raw.getHost(item.url)));
+			return;
+		}
+		var tmp = this.player.getCurrentItem();
+		if((tmp != null ? tmp.url : null) != item.url) {
+			return;
+		}
+		this.engineFailedUrl = null;
+		this.forcedEngineUrl = item.url;
+		this.main.serverMessage(Lang.get("playsVideoProxyApproved"));
+		this.main.refreshPlayer();
+	}
+	,toggleCompatMode: function() {
+		var tmp = this.player.getCurrentItem();
+		if(tmp == null) {
+			return false;
+		}
+		var isEnabled = this.engine != null || this.pendingItem != null && this.isEngineItem(tmp);
+		if(isEnabled) {
+			this.forcedEngineUrl = null;
+			this.engineFailedUrl = tmp.url;
+		} else {
+			this.forcedEngineUrl = tmp.url;
+			this.isEngineUnavailable = false;
+			if(this.engineFailedUrl == tmp.url) {
+				this.engineFailedUrl = null;
+			}
+		}
+		return !isEnabled;
+	}
+	,destroyEngine: function() {
+		if(this.engine == null) {
+			return;
+		}
+		var engine = this.engine;
+		this.engine = null;
+		try {
+			engine.destroy();
+		} catch( _g ) {
+			haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/Raw.hx", lineNumber : 442, className : "client.players.Raw", methodName : "destroyEngine"});
+		}
+		this.main.updateCompatBtn(false);
+	}
+	,isCompatActive: function() {
+		return this.engine != null;
 	}
 	,setSubs: function(item) {
 		if(this.video == null) {
@@ -5211,6 +5839,9 @@ client_players_Raw.prototype = {
 		var i = this.video.children.length;
 		while(i-- > 0) {
 			var child = this.video.children[i];
+			if(this.engine != null && !child.classList.contains(client_players_RawSubs.trackClass)) {
+				continue;
+			}
 			if(child.nodeName == "TRACK") {
 				child.remove();
 			}
@@ -5282,7 +5913,7 @@ client_players_Raw.prototype = {
 		if(volume <= 1) {
 			return;
 		}
-		if(this.video.crossOrigin != "anonymous") {
+		if(this.engine == null && this.video.crossOrigin != "anonymous") {
 			var tmp = this.player.getCurrentItem();
 			if(tmp == null) {
 				return;
@@ -5320,6 +5951,9 @@ client_players_Raw.prototype = {
 		sourceNode.connect(analyzer);
 		var arrayBuffer = new Uint8Array(256);
 		haxe_Timer.delay(function() {
+			if(_gthis.engine != null) {
+				return;
+			}
 			analyzer.getByteFrequencyData(arrayBuffer);
 			var sum = 0;
 			var _g = 0;
@@ -5344,10 +5978,14 @@ client_players_Raw.prototype = {
 		this.audioCtx = null;
 	}
 	,removeVideo: function() {
+		this.pendingItem = null;
+		this.hideNoAudioPopup();
 		if(this.video == null) {
 			return;
 		}
 		this.destroyAudioContext();
+		this.destroyEngine();
+		this.loadedItem = null;
 		var tmp = this.hls;
 		if(tmp != null) {
 			tmp.detachMedia();
@@ -5534,6 +6172,155 @@ client_players_Peertube.prototype = $extend(client_players_Raw.prototype,{
 		return files[0].fileDownloadUrl;
 	}
 });
+var client_players_PlaysVideo = function() { };
+client_players_PlaysVideo.__name__ = true;
+client_players_PlaysVideo.isLoaded = function() {
+	return client_players_PlaysVideo.engineClass != null;
+};
+client_players_PlaysVideo.isPlaysVideoItem = function(url,title) {
+	if(url.indexOf("m3u8") != -1 || StringTools.endsWith(title,"m3u8")) {
+		return false;
+	}
+	if(client_players_PlaysVideo.extensions.indexOf(PathTools.urlExtension(url)) != -1) {
+		return true;
+	}
+	var lowerTitle = title.toLowerCase();
+	return Lambda.exists(client_players_PlaysVideo.extensions,function(ext) {
+		return StringTools.endsWith(lowerTitle,"." + ext);
+	});
+};
+client_players_PlaysVideo.load = function(callback) {
+	if(client_players_PlaysVideo.engineClass != null) {
+		callback(true);
+		return;
+	}
+	if(client_players_PlaysVideo.loadCallbacks != null) {
+		client_players_PlaysVideo.loadCallbacks.push(callback);
+		return;
+	}
+	client_players_PlaysVideo.loadCallbacks = [callback];
+	var promise = import(client_players_PlaysVideo.modulePath);
+	promise.then(function(module) {
+		client_players_PlaysVideo.engineClass = module.PlaysVideoEngine;
+		if(client_players_PlaysVideo.engineClass == null) {
+			haxe_Log.trace("playsvideo: PlaysVideoEngine export not found",{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 67, className : "client.players.PlaysVideo", methodName : "load"});
+		}
+		var isLoaded = client_players_PlaysVideo.engineClass != null;
+		var callbacks = client_players_PlaysVideo.loadCallbacks;
+		client_players_PlaysVideo.loadCallbacks = null;
+		var _g = 0;
+		while(_g < callbacks.length) callbacks[_g++](isLoaded);
+	},function(err) {
+		haxe_Log.trace("playsvideo: module loading failed",{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 70, className : "client.players.PlaysVideo", methodName : "load", customParams : [err]});
+		var callbacks = client_players_PlaysVideo.loadCallbacks;
+		client_players_PlaysVideo.loadCallbacks = null;
+		var _g = 0;
+		while(_g < callbacks.length) callbacks[_g++](false);
+	});
+};
+client_players_PlaysVideo.checkAccess = function(url,callback) {
+	var uri;
+	try {
+		uri = new URL(url,$global.location.href);
+	} catch( _g ) {
+		callback(false);
+		return;
+	}
+	if(uri.protocol == "blob:" || uri.protocol == "data:" || uri.origin == $global.location.origin) {
+		callback(true);
+		return;
+	}
+	var cached = client_players_PlaysVideo.accessCache.h[uri.href];
+	if(cached != null) {
+		callback(cached);
+		return;
+	}
+	var controller = new AbortController();
+	var request = fetch(uri.href, {mode: 'cors', headers: {Range: 'bytes=0-0'}, signal: controller.signal});
+	request.then(function(res) {
+		controller.abort();
+		var isAllowed = res.ok;
+		client_players_PlaysVideo.accessCache.h[uri.href] = isAllowed;
+		callback(isAllowed);
+	},function(err) {
+		haxe_Log.trace("playsvideo: no access to",{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 108, className : "client.players.PlaysVideo", methodName : "checkAccess", customParams : [uri.href,err]});
+		client_players_PlaysVideo.accessCache.h[uri.href] = false;
+		callback(false);
+	});
+};
+client_players_PlaysVideo.create = function(video) {
+	return new client_players_PlaysVideo.engineClass(video);
+};
+client_players_PlaysVideo.probeDuration = function(url,callback,timeoutMs) {
+	if(timeoutMs == null) {
+		timeoutMs = 20000;
+	}
+	client_players_PlaysVideo.load(function(isLoaded) {
+		if(!isLoaded) {
+			callback(0);
+			return;
+		}
+		var video = window.document.createElement("video");
+		video.muted = true;
+		video.preload = "metadata";
+		var engine;
+		try {
+			engine = client_players_PlaysVideo.create(video);
+		} catch( _g ) {
+			haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 130, className : "client.players.PlaysVideo", methodName : "probeDuration"});
+			callback(0);
+			return;
+		}
+		var isDone = false;
+		var timer = null;
+		var finish = function(duration) {
+			if(isDone) {
+				return;
+			}
+			isDone = true;
+			if(timer != null) {
+				timer.stop();
+			}
+			video.onloadedmetadata = null;
+			try {
+				engine.destroy();
+			} catch( _g ) {
+				haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 141, className : "client.players.PlaysVideo", methodName : "probeDuration"});
+			}
+			video.removeAttribute("src");
+			video.load();
+			var isValid = duration != null && !isNaN(duration) && isFinite(duration) && duration > 0;
+			callback(isValid ? duration : 0);
+		};
+		engine.addEventListener("ready",function(e) {
+			var detail = e.detail;
+			var duration = detail != null ? detail.durationSec : null;
+			if(duration != null && isFinite(duration) && duration > 0) {
+				finish(duration);
+			}
+		});
+		engine.addEventListener("error",function(e) {
+			var tmp = e.detail;
+			haxe_Log.trace("playsvideo: duration probe failed",{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 156, className : "client.players.PlaysVideo", methodName : "probeDuration", customParams : [tmp != null ? tmp.message : null]});
+			finish(0);
+		});
+		video.onloadedmetadata = function() {
+			var f = video.duration;
+			if(isFinite(f) && video.duration > 0) {
+				finish(video.duration);
+			}
+		};
+		timer = haxe_Timer.delay(function() {
+			finish(0);
+		},timeoutMs);
+		try {
+			engine.loadUrl(url);
+		} catch( _g ) {
+			haxe_Log.trace(haxe_Exception.caught(_g),{ fileName : "src/client/players/PlaysVideo.hx", lineNumber : 165, className : "client.players.PlaysVideo", methodName : "probeDuration"});
+			finish(0);
+		}
+	});
+};
 var client_players_RawSubs = function() { };
 client_players_RawSubs.__name__ = true;
 client_players_RawSubs.loadSubs = function(subsUrl,video) {
@@ -5732,13 +6519,14 @@ client_players_RawSubs.convertAssTime = function(time) {
 client_players_RawSubs.isProxyError = function(text) {
 	if(StringTools.startsWith(text,"Proxy error:")) {
 		client_Main.instance.serverMessage("Failed to add subs: proxy error");
-		haxe_Log.trace("Failed to add subs: " + text,{ fileName : "src/client/players/RawSubs.hx", lineNumber : 219, className : "client.players.RawSubs", methodName : "isProxyError"});
+		haxe_Log.trace("Failed to add subs: " + text,{ fileName : "src/client/players/RawSubs.hx", lineNumber : 222, className : "client.players.RawSubs", methodName : "isProxyError"});
 		return true;
 	}
 	return false;
 };
 client_players_RawSubs.onParsed = function(video,name,dataUrl) {
 	var trackEl = window.document.createElement("track");
+	trackEl.classList.add(client_players_RawSubs.trackClass);
 	trackEl.kind = "captions";
 	trackEl.label = name;
 	trackEl.srclang = "en";
@@ -6520,6 +7308,12 @@ haxe_Exception.prototype = $extend(Error.prototype,{
 	unwrap: function() {
 		return this.__nativeException;
 	}
+	,toString: function() {
+		return this.get_message();
+	}
+	,get_message: function() {
+		return this.message;
+	}
 	,get_native: function() {
 		return this.__nativeException;
 	}
@@ -6881,6 +7675,26 @@ var haxe_ds_StringMap = function() {
 	this.h = Object.create(null);
 };
 haxe_ds_StringMap.__name__ = true;
+haxe_ds_StringMap.prototype = {
+	iterator: function() {
+		return new haxe_ds__$StringMap_StringMapValueIterator(this.h);
+	}
+};
+var haxe_ds__$StringMap_StringMapValueIterator = function(h) {
+	this.h = h;
+	this.keys = Object.keys(h);
+	this.length = this.keys.length;
+	this.current = 0;
+};
+haxe_ds__$StringMap_StringMapValueIterator.__name__ = true;
+haxe_ds__$StringMap_StringMapValueIterator.prototype = {
+	hasNext: function() {
+		return this.current < this.length;
+	}
+	,next: function() {
+		return this.h[this.keys[this.current++]];
+	}
+};
 var haxe_http_HttpBase = function(url) {
 	this.url = url;
 	this.headers = [];
@@ -7307,7 +8121,7 @@ Lang.langs = new haxe_ds_StringMap();
 Lang.ids = ["en","ru"];
 Lang.lang = HxOverrides.substr($global.navigator.language,0,2).toLowerCase();
 client_Buttons.hasUnreadChatMessages = false;
-client_Commands.list = [new client_CommandInfo("/help",0,null),new client_CommandInfo("/clear",0,null),new client_CommandInfo("/ban",2,null),new client_CommandInfo("/unban",1,null),new client_CommandInfo("/kick",1,null),new client_CommandInfo("/ad",0,null),new client_CommandInfo("/volume",1,null),new client_CommandInfo("/dump",0,null),new client_CommandInfo("/crash",0,null),new client_CommandInfo("/giveup",1,null),new client_CommandInfo("/fb",0,["/flashback"])];
+client_Commands.list = [new client_CommandInfo("/help",0,null),new client_CommandInfo("/clear",0,null),new client_CommandInfo("/ban",2,null),new client_CommandInfo("/unban",1,null),new client_CommandInfo("/kick",1,null),new client_CommandInfo("/ad",0,null),new client_CommandInfo("/volume",1,null),new client_CommandInfo("/dump",0,null),new client_CommandInfo("/crash",0,null),new client_CommandInfo("/giveup",1,null),new client_CommandInfo("/fb",0,["/flashback"]),new client_CommandInfo("/compat",0,["/playsvideo"])];
 client_JsApi.subtitleFormats = [];
 client_JsApi.videoChange = [];
 client_JsApi.videoRemove = [];
@@ -7316,6 +8130,10 @@ client_JsApi.onceListeners = [];
 client_Settings.isSupported = false;
 client_Utils.isMacSafari = client_Utils._isMacSafari();
 client_players_Iframe.matchTwitchChannel = new EReg("^(?:https?://)?(?:www\\.|m\\.)?twitch\\.tv/([A-Za-z0-9_]+)/?$","i");
+client_players_PlaysVideo.modulePath = "/js/playsvideo/playsvideo.js";
+client_players_PlaysVideo.extensions = ["mkv","avi","ts"];
+client_players_PlaysVideo.accessCache = new haxe_ds_StringMap();
+client_players_RawSubs.trackClass = "raw-subs";
 client_players_RawSubs.assTimeStamp = new EReg("([0-9]+):([0-9][0-9]):([0-9][0-9]).([0-9][0-9])","");
 client_players_Vimeo.isApiLoaded = false;
 client_players_Vimeo.isApiLoading = false;

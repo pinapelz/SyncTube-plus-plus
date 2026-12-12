@@ -182,6 +182,12 @@ class Player {
 		subsInput.focus();
 	}
 
+	public function setItemProxyAllowed(url:String, approved:Bool):Void {
+		final item = videoList.find(item -> item.url == url) ?? return;
+		item.proxyAllowed = approved;
+		rawPlayer.onProxyApproval(item, approved);
+	}
+
 	public function editItem(url:String, title:Null<String>, subs:Null<String>):Void {
 		final pos = videoList.findIndex(item -> item.url == url);
 		if (pos == -1) return;
@@ -296,6 +302,7 @@ class Player {
 		}
 		JsApi.fireVideoChangeEvents(item);
 		updateTitle();
+		main.updateCompatBtn(false);
 	}
 
 	function setExternalAudioTrack(item:VideoItem):Void {
@@ -353,6 +360,7 @@ class Player {
 		player.removeVideo();
 		updateTitle();
 		setPauseIndicator(false);
+		main.updateCompatBtn(false);
 	}
 
 	public function updateTitle():Void {

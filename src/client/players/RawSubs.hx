@@ -16,6 +16,9 @@ private typedef Duration = {
 }
 
 class RawSubs {
+	/** Class of `<track>` elements added from `item.subs`. **/
+	public static final trackClass = "raw-subs";
+
 	public static function loadSubs(subsUrl:String, video:VideoElement):Void {
 		if (subsUrl == null || subsUrl.length == 0) return;
 		final ext = PathTools.urlExtension(subsUrl);
@@ -224,6 +227,7 @@ class RawSubs {
 
 	static function onParsed(video:VideoElement, name:String, dataUrl:String) {
 		final trackEl = document.createTrackElement();
+		trackEl.classList.add(trackClass);
 		trackEl.kind = "captions";
 		trackEl.label = name;
 		trackEl.srclang = "en";

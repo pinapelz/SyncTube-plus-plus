@@ -562,6 +562,186 @@ header h4 {
   will-change: transform;
 }
 
+/* Title bar compat button and top-level playlist buttons */
+
+#compatbtn,
+#voteskip,
+#togglesynch {
+  position: relative;
+}
+
+#voteskip,
+#togglesynch {
+  margin-right: .5rem;
+}
+
+#compat-wrap {
+  margin-left: 0;
+  margin-right: .5rem;
+}
+
+#compatbtn.active {
+  color: var(--accent);
+}
+
+#compatbtn .badge:not(:empty),
+#voteskip .badge:not(:empty) {
+  position: absolute;
+  top: -.3rem;
+  right: -.3rem;
+  min-width: 1rem;
+  padding: 0 .2rem;
+  border-radius: .5rem;
+  font-size: .7rem;
+  line-height: 1rem;
+  background: var(--accent);
+  color: var(--background-chat);
+}
+
+#compatbtn.flash,
+#voteskip.flash {
+  animation: title-btn-flash 1s ease-in-out infinite;
+}
+
+@keyframes title-btn-flash {
+  50% {
+    background-color: var(--accent);
+    color: var(--background-chat);
+    box-shadow: 0 0 .75rem var(--accent);
+  }
+}
+
+.playlist-menu-dropdown button.playlist-menu-item:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+/* Corner popups (admin proxy approval, notices) */
+
+#popup-stack {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  pointer-events: none;
+}
+
+.popup-card {
+  position: relative;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  padding: .9rem 2.25rem .9rem 1rem;
+  border-radius: .5rem;
+  border-left: .25rem solid var(--accent);
+  background: var(--background-chat);
+  color: var(--foreground);
+  box-shadow: 0 .25rem 1.25rem rgba(0, 0, 0, 0.55);
+  animation: popup-card-in .25s ease-out;
+}
+
+.popup-card p {
+  margin: 0;
+}
+
+.popup-card .popup-close {
+  position: absolute;
+  top: .4rem;
+  right: .4rem;
+  display: flex;
+  padding: .25rem;
+  background: transparent;
+}
+
+@keyframes popup-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(.5rem);
+  }
+}
+
+.proxy-approval p,
+.proxy-approval ul {
+  margin: 0;
+}
+
+.proxy-approval ul {
+  padding-left: 1.1rem;
+  font-size: .9em;
+}
+
+.proxy-approval .proxy-status {
+  font-size: .9em;
+}
+
+.proxy-approved .proxy-status b {
+  color: var(--accent);
+}
+
+.proxy-approval-buttons {
+  display: flex;
+  gap: .5rem;
+}
+
+/* Popup shown when video plays without decodable audio */
+
+#no-audio-popup {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  max-width: calc(100% - 2rem);
+  padding: .75rem 1rem;
+  border-radius: .5rem;
+  border-left: .25rem solid var(--accent);
+  background: color-mix(in srgb, var(--background-chat) 92%, transparent);
+  color: var(--foreground);
+  box-shadow: 0 .25rem 1rem rgba(0, 0, 0, 0.5);
+  animation: no-audio-popup-in .25s ease-out;
+}
+
+#no-audio-popup>ion-icon {
+  flex-shrink: 0;
+  font-size: 1.75rem;
+  color: var(--accent);
+}
+
+#no-audio-popup .no-audio-text {
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+  font-size: .9rem;
+}
+
+#no-audio-popup button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+#no-audio-popup .no-audio-close {
+  display: flex;
+  padding: .25rem;
+  background: transparent;
+}
+
+@keyframes no-audio-popup-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -.5rem);
+  }
+}
+
 /* Syncplay-like top-left chat overlay */
 
 #chat-overlay-list {

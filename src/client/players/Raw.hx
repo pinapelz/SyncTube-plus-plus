@@ -8,6 +8,7 @@ import client.Main.getEl;
 import haxe.Timer;
 import js.Browser.document;
 import js.Browser;
+import client.players.PlaysVideo.PlaysVideoEngine;
 import js.hlsjs.Hls;
 import js.html.Element;
 import js.html.InputElement;
@@ -31,6 +32,21 @@ class Raw implements IPlayer {
 	var hls:Hls;
 	var audioCtx:AudioContext;
 	var gainNode:GainNode;
+	/** playsvideo engine attached to `video` (it owns `video.src` while attached). **/
+	var engine:Null<PlaysVideoEngine>;
+	/** Item passed to the last `loadVideo` call. **/
+	var loadedItem:Null<VideoItem>;
+	/** Item that waits for async plugin/module loading. **/
+	var pendingItem:Null<VideoItem>;
+	/** Per-viewer `/compat` override for this item url. **/
+	var forcedEngineUrl:Null<String>;
+	/** Item urls that failed natively / with playsvideo, to avoid fallback loops. **/
+	var nativeFailedUrl:Null<String>;
+	var engineFailedUrl:Null<String>;
+	var isEngineUnavailable = false;
+	var noAudioHintUrl:Null<String>;
+	/** Item urls this client asked to play through `/proxy`. **/
+	final proxyAskedUrls:Array<String> = [];
 
 	public function new(main:Main, player:Player) {
 		this.main = main;
@@ -70,7 +86,7 @@ class Raw implements IPlayer {
 		final subs = subsInput.value.trim();
 		subsInput.value = "";
 
-		getVideoDuration(url, isHls, duration -> {
+		getVideoDurationWithFallback(url, isHls, duration -> {
 			if (duration == 0) {
 				callback({duration: duration});
 				return;
@@ -80,6 +96,22 @@ class Raw implements IPlayer {
 				title: title,
 				subs: subs,
 			});
+		});
+	}
+
+	/**
+		Probes duration with native `<video>` first (fast, no module loading),
+		then with temporary playsvideo engine for containers/codecs
+		that browser cannot open (avi, some mkv/ts).
+	**/
+	function getVideoDurationWithFallback(url:String, isHls:Bool, callback:(duration:Float) -> Void):Void {
+		getVideoDuration(url, isHls, duration -> {
+			final isValid = duration > 0 && Math.isFinite(duration);
+			if (isValid || isHls || isEngineUnavailable) {
+				callback(isValid ? duration : 0);
+				return;
+			}
+			PlaysVideo.probeDuration(getPlaysVideoUrl(main.tryLocalIp(url)), callback);
 		});
 	}
 
@@ -134,18 +166,70 @@ class Raw implements IPlayer {
 		return hls;
 	}
 
+	function isEngineItem(item:VideoItem):Bool {
+		if (isEngineUnavailable) return false;
+		final url = item.url;
+		if (engineFailedUrl == url) return false;
+		if (forcedEngineUrl == url || nativeFailedUrl == url) return true;
+		return PlaysVideo.isPlaysVideoItem(url, item.title);
+	}
+
+	/**
+		Absolute url for playsvideo (its worker resolves relative urls against its own path).
+		Cross-origin urls are fetched directly by the browser and never routed through `/proxy`,
+		so remote host needs CORS (see `PlaysVideo.checkAccess`).
+	**/
+	function getPlaysVideoUrl(url:String):String {
+		final location = Browser.location;
+		final uri = try new URL(url, location.href) catch (e) return url;
+		if (uri.protocol == "blob:" || uri.protocol == "data:") return uri.href;
+		final isSameHost = uri.hostname == location.hostname || uri.hostname == main.host
+			|| uri.hostname == main.globalIp;
+		if (uri.origin == location.origin || (isSameHost && uri.port == location.port)) {
+			return location.origin + uri.pathname + uri.search;
+		}
+		uri.hash = "";
+		return uri.href;
+	}
+
+	static function getProxyUrl(url:String):String {
+		final encoded:String = js.Syntax.code("encodeURI({0})", url);
+		return Browser.location.origin + "/proxy?url=" + encoded;
+	}
+
 	public function loadVideo(item:VideoItem):Void {
 		final url = main.tryLocalIp(item.url);
 		final isHls = isHlsItem(url, item.title);
+		pendingItem = item;
 		if (isHls && !isHlsPluginLoaded) {
-			loadHlsPlugin(() -> loadVideo(item));
+			loadHlsPlugin(() -> {
+				if (pendingItem != item) return;
+				loadVideo(item);
+			});
 			return;
 		}
+		final useEngine = !isHls && isEngineItem(item);
+		if (useEngine && !PlaysVideo.isLoaded()) {
+			PlaysVideo.load(isLoaded -> {
+				if (pendingItem != item) return;
+				if (!isLoaded) {
+					isEngineUnavailable = true;
+					main.serverMessage(Lang.get("playsVideoLoadError"));
+				}
+				loadVideo(item);
+			});
+			return;
+		}
+		pendingItem = null;
+		hideNoAudioPopup();
 		// we need to fully reset element if we had audio handling
 		if (audioCtx != null) removeVideo();
+		loadedItem = item;
+		// engine owns video.src, so it should be detached before any src change
+		destroyEngine();
 		if (video != null) {
 			hls?.detachMedia();
-			video.src = url;
+			if (!useEngine) video.src = url;
 
 			var i = video.children.length;
 			while (i-- > 0) {
@@ -156,7 +240,7 @@ class Raw implements IPlayer {
 			video = document.createVideoElement();
 			video.id = "videoplayer";
 			video.setAttribute("playsinline", "");
-			video.src = url;
+			if (!useEngine) video.src = url;
 			video.oncanplaythrough = player.onCanBePlayed;
 			video.onseeking = player.onSetTime;
 			video.onplay = e -> {
@@ -165,12 +249,202 @@ class Raw implements IPlayer {
 			}
 			video.onpause = player.onPause;
 			video.onratechange = player.onRateChange;
+			video.onerror = onVideoError;
+			video.addEventListener("timeupdate", checkNoAudio);
 			if (!main.isAutoplayAllowed()) video.muted = true;
 			playerEl.appendChild(video);
 		}
 		if (isHls) hls = initHlsSource(video, url, hls);
+		else if (useEngine) initEngine(item, url);
 		restartControlsHider();
 		loadSubs(item);
+	}
+
+	function initEngine(item:VideoItem, url:String):Void {
+		final engineUrl = getPlaysVideoUrl(url);
+		PlaysVideo.checkAccess(engineUrl, isAllowed -> {
+			if (loadedItem != item || engine != null) return;
+			if (isAllowed) {
+				startEngine(item, engineUrl);
+				return;
+			}
+			// browser can't read file directly, only admin-approved proxy is possible
+			if (item.proxyAllowed == true) {
+				startEngine(item, getProxyUrl(engineUrl));
+				return;
+			}
+			final host = try new URL(engineUrl).hostname catch (e) engineUrl;
+			if (item.proxyAllowed == false) {
+				if (!proxyAskedUrls.contains(item.url)) proxyAskedUrls.push(item.url);
+				main.serverMessage(Lang.get("playsVideoProxyDenied").replace("$HOST", host));
+			} else {
+				if (!proxyAskedUrls.contains(item.url)) proxyAskedUrls.push(item.url);
+				main.send({
+					type: ProxyRequest,
+					proxyRequest: {url: item.url}
+				});
+			}
+			onEngineError(item, "no CORS access");
+		});
+	}
+
+	function startEngine(item:VideoItem, engineUrl:String):Void {
+		final engine = try PlaysVideo.create(video) catch (e) {
+			trace(e);
+			onEngineError(item, Std.string(e));
+			return;
+		}
+		this.engine = engine;
+		main.updateCompatBtn(false);
+		engine.addEventListener("error", (e:Dynamic) -> {
+			if (this.engine != engine) return;
+			onEngineError(item, e.detail?.message ?? "unknown error");
+		});
+		try engine.loadUrl(engineUrl) catch (e) {
+			trace(e);
+			onEngineError(item, Std.string(e));
+		}
+	}
+
+	function onEngineError(item:VideoItem, message:String):Void {
+		trace('playsvideo error: $message');
+		if (loadedItem != item) return;
+		destroyEngine();
+		engineFailedUrl = item.url;
+		if (forcedEngineUrl == item.url) forcedEngineUrl = null;
+		// try native playback once if it was not tried yet
+		if (nativeFailedUrl != item.url) {
+			Timer.delay(() -> {
+				if (loadedItem == item) loadVideo(item);
+			}, 0);
+			return;
+		}
+		main.serverMessage(Lang.get("playsVideoError").replace("$ERROR", message));
+	}
+
+	/** Native playback failed: retry once with playsvideo. **/
+	function onVideoError():Void {
+		if (video == null || engine != null) return;
+		final item = loadedItem ?? return;
+		if (isHlsItem(item.url, item.title)) return;
+		final error = video.error ?? return;
+		final isUnsupported = error.code == js.html.MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+			|| error.code == js.html.MediaError.MEDIA_ERR_DECODE;
+		if (!isUnsupported) return;
+		// ignore errors from previous src
+		final url = main.tryLocalIp(item.url);
+		final absUrl = try new URL(url, Browser.location.href).href catch (e) url;
+		if (video.src != url && video.src != absUrl) return;
+		if (nativeFailedUrl == item.url || engineFailedUrl == item.url) return;
+		if (isEngineUnavailable) return;
+		trace('Native playback failed (code ${error.code}), retrying with playsvideo');
+		nativeFailedUrl = item.url;
+		loadVideo(item);
+	}
+
+	/**
+		Chromium plays MP4 with unsupported audio (AC-3, DTS) silently without errors.
+		It's not possible to distinguish this from video without audio track,
+		so we only show hint about `/compat` command once per item.
+	**/
+	function checkNoAudio():Void {
+		if (video == null || engine != null) return;
+		if (video.currentTime < 5 || video.paused) return;
+		final item = loadedItem ?? return;
+		if (noAudioHintUrl == item.url) return;
+		if (item.voiceOverTrack != null && item.voiceOverTrack.length > 0) return;
+		if (isHlsItem(item.url, item.title)) return;
+		final el:Dynamic = video;
+		final audioBytes:Null<Int> = el.webkitAudioDecodedByteCount;
+		final videoBytes:Null<Int> = el.webkitVideoDecodedByteCount;
+		final mozHasAudio:Null<Bool> = el.mozHasAudio;
+		var hasNoAudio = false;
+		if (audioBytes != null && videoBytes != null) {
+			hasNoAudio = audioBytes == 0 && videoBytes > 0;
+		} else if (mozHasAudio != null) {
+			hasNoAudio = mozHasAudio == false;
+		}
+		noAudioHintUrl = item.url;
+		if (!hasNoAudio) return;
+		showNoAudioPopup();
+	}
+
+	function showNoAudioPopup():Void {
+		hideNoAudioPopup();
+		final popup = Utils.nodeFromString(
+			'<div id="no-audio-popup" role="alert">
+				<ion-icon name="volume-mute"></ion-icon>
+				<div class="no-audio-text">
+					<strong>${Lang.get("noAudioTitle").htmlEscape()}</strong>
+					<span>${Lang.get("noAudioText").htmlEscape()}</span>
+				</div>
+				<button class="no-audio-fix">${Lang.get("noAudioFix").htmlEscape()}</button>
+				<button class="no-audio-close" title="${Lang.get("dismiss").htmlEscape(true)}"><ion-icon name="close"></ion-icon></button>
+			</div>'
+		);
+		popup.querySelector(".no-audio-fix").onclick = _ -> {
+			hideNoAudioPopup();
+			main.toggleCompatMode();
+		}
+		popup.querySelector(".no-audio-close").onclick = _ -> hideNoAudioPopup();
+		playerEl.appendChild(popup);
+	}
+
+	function hideNoAudioPopup():Void {
+		document.getElementById("no-audio-popup")?.remove();
+	}
+
+	/** Admin decided about `/proxy` playback (item already has updated `proxyAllowed`). **/
+	public function onProxyApproval(item:VideoItem, approved:Bool):Void {
+		// viewers who didn't ask can switch themselves with compat button
+		if (!proxyAskedUrls.contains(item.url)) {
+			if (!approved || player.getCurrentItem()?.url != item.url || engine != null) return;
+			main.showInfoPopup(Lang.get("proxySoundAvailable"), 20000);
+			main.flashCompatBtn();
+			return;
+		}
+		// admins can change decision later, so keep url to react on re-approval
+		if (!approved) {
+			main.serverMessage(Lang.get("playsVideoProxyDenied").replace("$HOST", getHost(item.url)));
+			return;
+		}
+		if (player.getCurrentItem()?.url != item.url) return;
+		engineFailedUrl = null;
+		forcedEngineUrl = item.url;
+		main.serverMessage(Lang.get("playsVideoProxyApproved"));
+		main.refreshPlayer();
+	}
+
+	static function getHost(url:String):String {
+		return try new URL(url, Browser.location.href).hostname catch (e) url;
+	}
+
+	/** Toggles playsvideo for current item for this client only. Returns new state. **/
+	public function toggleCompatMode():Bool {
+		final item = player.getCurrentItem() ?? return false;
+		final isEnabled = engine != null || pendingItem != null && isEngineItem(item);
+		if (isEnabled) {
+			// prefer native playback for this item
+			forcedEngineUrl = null;
+			engineFailedUrl = item.url;
+		} else {
+			forcedEngineUrl = item.url;
+			isEngineUnavailable = false;
+			if (engineFailedUrl == item.url) engineFailedUrl = null;
+		}
+		return !isEnabled;
+	}
+
+	function destroyEngine():Void {
+		if (engine == null) return;
+		final engine = this.engine;
+		this.engine = null;
+		try engine.destroy() catch (e) trace(e);
+		main.updateCompatBtn(false);
+	}
+
+	public function isCompatActive():Bool {
+		return engine != null;
 	}
 
 	/** Replaces subtitle tracks of current video with `item.subs`. **/
@@ -179,6 +453,8 @@ class Raw implements IPlayer {
 		var i = video.children.length;
 		while (i-- > 0) {
 			final child = video.children[i];
+			// keep embedded subtitles added by playsvideo
+			if (engine != null && !child.classList.contains(RawSubs.trackClass)) continue;
 			if (child.nodeName == "TRACK") child.remove();
 		}
 		loadSubs(item);
@@ -229,7 +505,8 @@ class Raw implements IPlayer {
 			return;
 		}
 		if (volume <= 1) return;
-		if (video.crossOrigin != "anonymous") {
+		// playsvideo feeds video with MSE from CORS fetches, so media element is not tainted
+		if (engine == null && video.crossOrigin != "anonymous") {
 			final item = player.getCurrentItem() ?? return;
 			final isHls = isHlsItem(item.url, item.title);
 			getVideoDuration(item.url, isHls, duration -> {
@@ -264,6 +541,7 @@ class Raw implements IPlayer {
 		// src refresh should be enough since video with
 		// crossOrigin="anonymous" loads finely
 		Timer.delay(() -> {
+			if (engine != null) return;
 			if (isSilence()) {
 				final item = player.getCurrentItem() ?? return;
 				video.src = item.url;
@@ -281,8 +559,12 @@ class Raw implements IPlayer {
 	}
 
 	public function removeVideo():Void {
+		pendingItem = null;
+		hideNoAudioPopup();
 		if (video == null) return;
 		destroyAudioContext();
+		destroyEngine();
+		loadedItem = null;
 		hls?.detachMedia();
 		video.pause();
 		video.removeAttribute("src");

@@ -146,6 +146,12 @@ typedef VideoItem = {
 	var isTemp:Bool;
 	var doCache:Bool;
 	var ?isIncomplete:Bool;
+	/** Admin decision about playing this item through `/proxy` (`null` if not asked). **/
+	var ?proxyAllowed:Bool;
+	/** Who first asked for `/proxy` playback (set once asked). **/
+	var ?proxyRequestedBy:String;
+	/** Remote file size for proxy cost estimate, `0` if unknown. **/
+	var ?proxySizeBytes:Float;
 	var playerType:PlayerType;
 }
 
@@ -167,6 +173,9 @@ private class VideoItemTools {
 			isTemp: item.isTemp,
 			doCache: item.doCache,
 			isIncomplete: item.isIncomplete,
+			proxyAllowed: item.proxyAllowed,
+			proxyRequestedBy: item.proxyRequestedBy,
+			proxySizeBytes: item.proxySizeBytes,
 			playerType: item.playerType
 		};
 	}
@@ -278,6 +287,29 @@ typedef WsEvent = {
 		pos:Int,
 		?all:Bool
 	},
+	/**
+		Client -> server: browser has no CORS access to item `url`, asks to use `/proxy`.
+		Server -> admins: same event with cost estimate for approval.
+	**/
+	?proxyRequest:{
+		url:String,
+		?title:String,
+		?requestedBy:String,
+		/** Remote file size, `0` if unknown **/
+		?sizeBytes:Float,
+		?duration:Float,
+		?viewers:Int
+	},
+	/** Server -> all: no admins online to approve proxy for item `url`. **/
+	?proxyUnavailable:{
+		url:String,
+		title:String
+	},
+	/** Admin -> server -> all: proxy decision for item `url`. **/
+	?proxyApproval:{
+		url:String,
+		approved:Bool
+	},
 	/** Admin-only edit of an existing playlist item, identified by `url`. **/
 	?editVideo:{
 		url:String,
@@ -326,6 +358,9 @@ enum abstract WsEventType(String) {
 	var SetNextItem;
 	var ToggleItemType;
 	var EditVideo;
+	var ProxyRequest;
+	var ProxyApproval;
+	var ProxyUnavailable;
 	var ClearChat;
 	var ClearPlaylist;
 	var ShufflePlaylist;

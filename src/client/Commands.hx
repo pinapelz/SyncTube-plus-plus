@@ -12,6 +12,7 @@ enum abstract CommandId(String) {
 	var Crash = "/crash";
 	var Flashback = "/fb";
 	var Giveup = "/giveup";
+	var Compat = "/compat";
 
 	public inline function toString():String {
 		return this;
@@ -85,6 +86,10 @@ class Commands {
 		{
 			name: Flashback,
 			aliases: ["/flashback"],
+		},
+		{
+			name: Compat,
+			aliases: ["/playsvideo"],
 		}
 	];
 

@@ -2,6 +2,7 @@ package server;
 
 import Types.UploadResponse;
 import haxe.crypto.Sha256;
+import haxe.extern.EitherType;
 import haxe.io.Path;
 import js.node.Buffer;
 import js.node.Fs.Fs;
@@ -56,6 +57,10 @@ class HttpServer {
 		"ogg" => "audio/ogg",
 		"mp4" => "video/mp4",
 		"webm" => "video/webm",
+		"mkv" => "video/x-matroska",
+		"mov" => "video/quicktime",
+		"m4v" => "video/mp4",
+		"avi" => "video/x-msvideo",
 		"vtt" => "text/vtt",
 		"srt" => "text/plain",
 		"ass" => "text/plain",
@@ -490,7 +495,7 @@ class HttpServer {
 
 	function isMediaExtension(ext:String):Bool {
 		return switch ext {
-			case "mp4", "webm", "mp3", "ogg", "wav": true;
+			case "mp4", "webm", "mkv", "mov", "m4v", "avi", "mp3", "ogg", "wav": true;
 			case _: false;
 		}
 	}
@@ -543,11 +548,16 @@ class HttpServer {
 			return null;
 		}
 		if (url.host == req.headers["host"]) return null;
+		// forward range for seeking in remote media
+		final headers = new haxe.DynamicAccess<EitherType<String, Array<String>>>();
+		final range = req.headers["range"];
+		if (range != null) headers["range"] = range;
 		final options = {
 			host: url.hostname,
 			port: Std.parseInt(url.port),
 			path: url.pathname + url.search,
-			method: req.method
+			method: req.method,
+			headers: headers
 		};
 		req.headers["referer"] = url.toString();
 		req.headers["host"] = url.hostname;

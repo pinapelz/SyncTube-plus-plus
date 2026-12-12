@@ -5,6 +5,7 @@ import client.ClientSettings.ChatOverlayMode;
 import Types.Config;
 import Types.GetTimeEvent;
 import Types.Permission;
+import Types.VideoItem;
 import Types.PlayerType;
 import Types.VideoData;
 import Types.VideoDataRequest;
@@ -280,6 +281,7 @@ class Main {
 		final voteSkip = getEl("#voteskip");
 		voteSkip.onclick = e -> {
 			hasSeenSkipVote = true;
+			voteSkip.classList.remove("flash");
 			if (player.isListEmpty()) return;
 			final items = player.getItems();
 			final pos = player.getItemPos();
@@ -577,6 +579,18 @@ class Main {
 		return player.isListEmpty();
 	}
 
+	/** Toggles playsvideo compatibility player for current raw video (this client only). **/
+	public function toggleCompatMode():Void {
+		if (player.getPlayerType() != RawType) {
+			serverMessage(Lang.get("compatModeUnsupported"));
+			return;
+		}
+		final rawPlayer = @:privateAccess player.rawPlayer;
+		final isEnabled = rawPlayer.toggleCompatMode();
+		serverMessage(Lang.get(isEnabled ? "compatModeOn" : "compatModeOff"));
+		refreshPlayer();
+	}
+
 	public function refreshPlayer():Void {
 		player.refresh();
 	}
@@ -639,6 +653,8 @@ class Main {
 				final oldGroup = personal.group.toInt();
 				personal = clients.getByName(personal.name, personal);
 				if (personal.group.toInt() != oldGroup) onUserGroupChanged();
+				// leader can leave or change without SetLeader event
+				setLeaderButton(isLeader());
 
 			case BanClient: // server-only
 			case KickClient:
@@ -690,6 +706,7 @@ class Main {
 				final isCurrent = player.getCurrentItem()?.url == data.removeVideo.url;
 				cancelUpload(data.removeVideo.url);
 				player.removeItem(data.removeVideo.url);
+				updateCompatBtn(false);
 				if (isCurrent) resetSkipVoteUi();
 				updateServerPauseUi();
 				if (player.isListEmpty()) player.pause();
@@ -707,14 +724,10 @@ class Main {
 				skipVoteCount = data.skipVideoStats.voted;
 				skipVoteRequired = data.skipVideoStats.required;
 
-				final stat = '($skipVoteCount/$skipVoteRequired)';
-				getEl("#voteskip-text").textContent = '$stat ${Lang.get("voteForSkip")}';
-
-				final indicator = getEl("#playlist-menu-indicator");
-				final dropdown = getEl("#playlist-menu-dropdown");
-				if (!hasSeenSkipVote && dropdown.style.display == "none") {
-					indicator.style.display = "";
-				}
+				final stat = '$skipVoteCount/$skipVoteRequired';
+				getEl("#voteskip-text").textContent = skipVoteCount > 0 ? stat : "";
+				getEl("#voteskip").title = '${Lang.get("voteForSkip")} ($stat) (Alt-S)';
+				getEl("#voteskip").classList.toggle("flash", !hasSeenSkipVote && skipVoteCount > 0);
 
 			case Pause:
 				lastState.time = data.pause.time;
@@ -815,18 +828,38 @@ class Main {
 				final edit = data.editVideo;
 				player.editItem(edit.url, edit.title, edit.subs);
 
+			case ProxyRequest:
+				final req = data.proxyRequest;
+				final item = player.getItems().find(item -> item.url == req.url);
+				if (item != null) {
+					item.proxyRequestedBy = req.requestedBy;
+					item.proxySizeBytes = req.sizeBytes;
+				}
+				updateCompatBtn(true);
+
+			case ProxyUnavailable:
+				final info = data.proxyUnavailable;
+				showInfoPopup(Lang.get("proxyUnavailableText").replace("$TITLE", info.title), 20000);
+
+			case ProxyApproval:
+				final approval = data.proxyApproval;
+				player.setItemProxyAllowed(approval.url, approval.approved);
+				updateCompatBtn(false);
+
 			case ClearChat:
 				clearChat();
 
 			case ClearPlaylist:
 				resetSkipVoteUi();
 				player.clearItems();
+				updateCompatBtn(false);
 				updateServerPauseUi();
 				if (player.isListEmpty()) player.pause();
 
 			case ShufflePlaylist: // server-only
 			case UpdatePlaylist:
 				player.setItems(data.updatePlaylist.videoList);
+				updateCompatBtn(false);
 
 			case TogglePlaylistLock:
 				setPlaylistLock(data.togglePlaylistLock.isOpen);
@@ -977,6 +1010,8 @@ class Main {
 		else adminMenu.style.display = "none";
 
 		document.body.classList.toggle("is-admin", isAdmin());
+		// flash if there are undecided requests from before admin joined
+		updateCompatBtn(true);
 
 		final uploadBtn = getEl("#mediaurl-upload");
 		uploadBtn.style.display = isAdmin() ? "" : "none";
@@ -1153,6 +1188,195 @@ class Main {
 		return div;
 	}
 
+	/** Open proxy approval popups by item url. **/
+	final proxyApprovalCards:Map<String, Element> = [];
+
+	function getProxyRequestedItems():Array<VideoItem> {
+		return player.getItems().filter(item -> item.proxyRequestedBy != null);
+	}
+
+	/**
+		Title bar compat button: everyone on raw video can switch between native
+		and playsvideo player. For admins it's always visible and also holds
+		`/proxy` sound requests (flashes on new ones).
+	**/
+	public function updateCompatBtn(isNew:Bool):Void {
+		final wrap = getEl("#compat-wrap");
+		final btn = getEl("#compatbtn");
+		final menu = getEl("#compat-menu");
+		final items = isAdmin() ? getProxyRequestedItems() : [];
+		final urls = [for (item in items) item.url];
+		for (url => card in proxyApprovalCards) {
+			if (urls.contains(url)) continue;
+			card.remove();
+			proxyApprovalCards.remove(url);
+		}
+		// refresh open popups to show current decision
+		for (item in items) {
+			final card = proxyApprovalCards[item.url] ?? continue;
+			final newCard = createProxyApprovalCard(item);
+			card.replaceWith(newCard);
+			proxyApprovalCards[item.url] = newCard;
+		}
+		final isRaw = player.getPlayerType() == RawType;
+		final isCompat = isRaw && @:privateAccess player.rawPlayer.isCompatActive();
+		final pending = items.filter(item -> item.proxyAllowed == null).length;
+		wrap.style.display = isAdmin() || isRaw ? "" : "none";
+		btn.classList.toggle("active", isCompat);
+		btn.title = Lang.get(isCompat ? "compatSwitchToNative" : "compatSwitchToCompat");
+		btn.querySelector(".badge").textContent = pending > 0 ? '$pending' : "";
+		if (isNew && pending > 0) btn.classList.add("flash");
+
+		final toggleItem:js.html.ButtonElement = cast getEl("#compat-toggle");
+		toggleItem.disabled = !isRaw;
+		toggleItem.querySelector("span").textContent = Lang.get(isCompat ? "compatSwitchToNative" : "compatSwitchToCompat");
+		final requestsItem = getEl("#compat-requests");
+		requestsItem.querySelector("span").textContent = Lang.get("proxyRequests") + ' (${items.length})';
+
+		inline function closeMenu() menu.style.display = "none";
+		btn.onclick = e -> {
+			e.stopPropagation();
+			btn.classList.remove("flash");
+			// admins with sound requests get a menu, everyone else switches directly
+			if (items.length == 0) {
+				if (isRaw) toggleCompatMode();
+				return;
+			}
+			menu.style.display = menu.style.display == "none" ? "" : "none";
+		}
+		toggleItem.onclick = _ -> {
+			closeMenu();
+			toggleCompatMode();
+		}
+		requestsItem.onclick = _ -> {
+			closeMenu();
+			toggleProxyApprovalCards();
+		}
+		if (!isCompatMenuInited) {
+			isCompatMenuInited = true;
+			document.addEventListener("click", e -> {
+				if (!wrap.contains(cast e.target)) closeMenu();
+			});
+		}
+	}
+
+	var isCompatMenuInited = false;
+
+	function toggleProxyApprovalCards():Void {
+		if (Lambda.count(proxyApprovalCards) > 0) {
+			for (card in proxyApprovalCards) card.remove();
+			proxyApprovalCards.clear();
+			return;
+		}
+		for (item in getProxyRequestedItems()) {
+			final card = createProxyApprovalCard(item);
+			getPopupStack().appendChild(card);
+			proxyApprovalCards[item.url] = card;
+		}
+	}
+
+	/** Viewer is told sound became available and compat button flashes. **/
+	public function flashCompatBtn():Void {
+		getEl("#compatbtn").classList.add("flash");
+	}
+
+	/** Admin popup to approve/deny playing a video through `/proxy`, with cost estimate. **/
+	function createProxyApprovalCard(item:VideoItem):Element {
+		final url = item.url;
+		final host = try new js.html.URL(url).hostname catch (e) url;
+		final size = item.proxySizeBytes ?? 0;
+		final duration = item.duration;
+		final viewers = clients.length.limitMin(1);
+		final unknown = Lang.get("unknown");
+		final sizeText = size > 0 ? formatBytes(size) : unknown;
+		final mbps = size > 0 && duration > 0 ? size * 8 / duration / 1e6 : 0.0;
+		final bitrateText = mbps > 0 ? '${Math.round(mbps * 10) / 10} Mbps' : unknown;
+		final hourText = mbps > 0 ? formatBytes(mbps * 1e6 / 8 * 3600) : unknown;
+		final totalText = size > 0 ? formatBytes(size * viewers) : unknown;
+		inline function t(key:String):String return Lang.get(key).htmlEscape();
+		final text = Lang.get("proxyApprovalText")
+			.replace("$NAME", item.proxyRequestedBy ?? "?")
+			.replace("$TITLE", item.title)
+			.replace("$HOST", host)
+			.htmlEscape();
+		final status = switch item.proxyAllowed {
+			case true: "approved";
+			case false: "denied";
+			case _: "pending";
+		}
+		final statusText = Lang.get("proxyStatus_" + status).htmlEscape();
+		final card = Utils.nodeFromString(
+			'<div class="popup-card proxy-approval proxy-$status" role="alertdialog">
+				<button class="popup-close" title="${t("dismiss")}"><ion-icon name="close"></ion-icon></button>
+				<strong>${t("proxyApprovalTitle")}</strong>
+				<p>$text</p>
+				<ul>
+					<li>${t("proxyCostSize")}: <b>${sizeText.htmlEscape()}</b></li>
+					<li>${t("proxyCostBitrate")}: <b>${bitrateText.htmlEscape()}</b>, ${Lang.get("proxyCostPerHour").replace("$SIZE", hourText).htmlEscape()}</li>
+					<li>${Lang.get("proxyCostTraffic").replace("$VIEWERS", '$viewers').replace("$TOTAL", totalText).htmlEscape()}</li>
+				</ul>
+				<p class="proxy-status">${t("proxyStatus")}: <b>$statusText</b></p>
+				<div class="proxy-approval-buttons">
+					<button class="proxy-approve">${t("approve")}</button>
+					<button class="proxy-deny">${t("deny")}</button>
+				</div>
+			</div>'
+		);
+		final approveBtn:js.html.ButtonElement = cast card.querySelector(".proxy-approve");
+		final denyBtn:js.html.ButtonElement = cast card.querySelector(".proxy-deny");
+		approveBtn.disabled = item.proxyAllowed == true;
+		denyBtn.disabled = item.proxyAllowed == false;
+		inline function decide(approved:Bool):Void {
+			approveBtn.disabled = true;
+			denyBtn.disabled = true;
+			send({
+				type: ProxyApproval,
+				proxyApproval: {url: url, approved: approved}
+			});
+		}
+		approveBtn.onclick = _ -> decide(true);
+		denyBtn.onclick = _ -> decide(false);
+		card.querySelector(".popup-close").onclick = _ -> {
+			card.remove();
+			proxyApprovalCards.remove(url);
+		}
+		return card;
+	}
+
+	static function formatBytes(bytes:Float):String {
+		final units = ["B", "KB", "MB", "GB", "TB"];
+		var i = 0;
+		while (bytes >= 1024 && i < units.length - 1) {
+			bytes /= 1024;
+			i++;
+		}
+		final value = i == 0 ? '${Math.round(bytes)}' : '${Math.round(bytes * 10) / 10}';
+		return '$value ${units[i]}';
+	}
+
+	/** Corner stack for popups that should not get lost in chat. **/
+	function getPopupStack():Element {
+		var stack = document.getElementById("popup-stack");
+		if (stack != null) return stack;
+		stack = document.createDivElement();
+		stack.id = "popup-stack";
+		document.body.appendChild(stack);
+		return stack;
+	}
+
+	public function showInfoPopup(text:String, ?timeoutMs:Int):Void {
+		final card = Utils.nodeFromString(
+			'<div class="popup-card" role="alert">
+				<button class="popup-close" title="${Lang.get("dismiss").htmlEscape(true)}"><ion-icon name="close"></ion-icon></button>
+				<p>${text.htmlEscape()}</p>
+			</div>'
+		);
+		card.querySelector(".popup-close").onclick = _ -> card.remove();
+		getPopupStack().appendChild(card);
+		if (timeoutMs != null) Timer.delay(() -> card.remove(), timeoutMs);
+	}
+
+
 	public function serverHtmlMessage(el:Element):Void {
 		final div = document.createDivElement();
 		final time = Date.now().toString().split(" ")[1];
@@ -1293,8 +1517,8 @@ class Main {
 		hasSeenSkipVote = false;
 		skipVoteCount = 0;
 		skipVoteRequired = 0;
-		getEl("#voteskip-text").textContent = Lang.get("voteForSkip");
-		getEl("#playlist-menu-indicator").style.display = "none";
+		getEl("#voteskip-text").textContent = "";
+		getEl("#voteskip").classList.remove("flash");
 	}
 
 	public function updatePauseState(paused:Bool, pausedByServer = false):Void {
@@ -1536,6 +1760,10 @@ class Main {
 				rawPlayer.boostVolume(v);
 				return true;
 
+			case Compat:
+				toggleCompatMode();
+				return true;
+
 			case Dump:
 				send({type: Dump});
 				return true;
@@ -1600,6 +1828,8 @@ class Main {
 	function setLeaderButton(flag:Bool):Void {
 		final leaderBtn = getEl("#leader_btn");
 		leaderBtn.classList.toggle("success-bg", flag);
+		// only leader can clear playlist (checked on server too)
+		getEl("#clearplaylist").style.display = flag ? "" : "none";
 	}
 
 	function setPlaylistLock(isOpen:Bool):Void {
