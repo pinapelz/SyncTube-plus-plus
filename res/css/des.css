@@ -891,6 +891,37 @@ iframe#videoplayer {
   text-decoration: none;
 }
 
+body:not(.is-admin) .qbtn-edit {
+  display: none;
+}
+
+.qe_edit {
+  position: relative;
+  z-index: 1;
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  margin-top: .6rem;
+}
+
+.qe_edit input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.qe_edit_cache {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  font-size: .85em;
+}
+
+.qe_edit_buttons {
+  display: flex;
+  gap: .4rem;
+}
+
 .queue_entry.queue_active {
   border-left: .25rem solid;
   border-left-color: var(--accent);

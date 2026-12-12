@@ -794,6 +794,7 @@ class Main {
 					broadcast(data);
 					// Initial timer start if VideoLoaded is not happen
 					if (videoList.length == 1 && item.isPlayable()) restartWaitTimer();
+					if (item.doCache) cacheItemSubs(client, item.url);
 				}
 				if (item.doCache && !client.isAdmin) {
 					item.doCache = false;
@@ -1052,6 +1053,24 @@ class Main {
 				}
 				videoList.toggleItemType(pos);
 				broadcast(data);
+
+			case EditVideo:
+				if (!client.isAdmin) {
+					serverMessage(client, "Only admins may edit playlist items.");
+					return;
+				}
+				final edit = data.editVideo;
+				final item = videoList.find(item -> item.url == edit.url) ?? return;
+				if (edit.title != null) {
+					final title = edit.title.trim();
+					if (title.length > 0) item.title = title;
+				}
+				if (edit.subs != null) {
+					final subs = edit.subs.trim();
+					item.subs = subs.length > 0 ? subs : null;
+				}
+				broadcastItemEdit(item);
+				if (edit.cacheSubs == true) cacheItemSubs(client, item.url);
 
 			case ClearChat:
 				if (!checkPermission(client, ClearChatPerm)) return;
@@ -1505,6 +1524,35 @@ class Main {
 	}
 
 	public function hasPlaylistUrl(url:String):Bool {
-		return videoList.exists(item -> item.url == url);
+		return videoList.exists(item -> item.url == url || item.subs == url);
+	}
+
+	function broadcastItemEdit(item:VideoItem):Void {
+		broadcast({
+			type: EditVideo,
+			editVideo: {
+				url: item.url,
+				title: item.title,
+				subs: item.subs ?? ""
+			}
+		});
+	}
+
+	/** Downloads remote subtitles of playlist item to cache and points item to local copy. **/
+	function cacheItemSubs(client:Client, url:String):Void {
+		final item = videoList.find(item -> item.url == url) ?? return;
+		final remoteSubs = item.subs;
+		if (!Cache.isCacheableSubsUrl(remoteSubs)) return;
+		final clientName = client.name;
+		cache.cacheSubtitles(remoteSubs, localUrl -> {
+			// item can be removed or edited while downloading
+			final item = videoList.find(item -> item.url == url);
+			if (item == null || item.subs != remoteSubs) return;
+			item.subs = localUrl;
+			broadcastItemEdit(item);
+			cache.logByName(clientName, 'Subtitles cached: $localUrl');
+		}, err -> {
+			cache.logByName(clientName, 'Failed to cache subtitles ($remoteSubs): $err');
+		});
 	}
 }

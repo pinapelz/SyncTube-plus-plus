@@ -104,6 +104,48 @@ class Cache {
 		});
 	}
 
+	static final subsExtensions = ["srt", "ass", "vtt"];
+	static final maxSubsSize = 10 * 1024 * 1024;
+
+	/** Returns `true` if `url` is a remote subtitles link that can be cached. **/
+	public static function isCacheableSubsUrl(url:Null<String>):Bool {
+		if (url == null || url.length == 0) return false;
+		if (url.startsWith("/")) return false;
+		return subsExtensions.contains(PathTools.urlExtension(url));
+	}
+
+	/**
+		Downloads subtitles from `url` into cache dir.
+		Calls `onComplete` with local url of cached file.
+	**/
+	public function cacheSubtitles(
+		url:String, onComplete:(localUrl:String) -> Void, onError:(err:String) -> Void
+	):Void {
+		final ext = PathTools.urlExtension(url);
+		if (!subsExtensions.contains(ext)) {
+			onError('Unsupported subtitles format: "$ext" (supported: ${subsExtensions.join(", ")})');
+			return;
+		}
+		if (!url.startsWith("http")) url = 'https://$url';
+		final decodedUrl = try url.urlDecode() catch (e) url;
+		final lastPart = Path.withoutExtension(Path.withoutDirectory(~/[#?]/.split(decodedUrl)[0]));
+		final baseName = ~/[^\w.-]+/g.replace(lastPart, "_");
+		final request:js.lib.Promise<Dynamic> = js.Syntax.code("fetch({0})", url);
+		request.then(res -> {
+			if (!res.ok) throw 'HTTP ${res.status}';
+			final size = Std.parseInt(res.headers.get("content-length")) ?? 0;
+			if (size > maxSubsSize) throw "Subtitles file is too big";
+			return res.text();
+		}).then((text:String) -> {
+			if (text.length > maxSubsSize) throw "Subtitles file is too big";
+			if (!removeOlderCache(text.length + freeSpaceBlock)) throw notEnoughSpaceErrorText;
+			final name = getFreeFileName('${baseName.length > 0 ? baseName : "subs"}.$ext');
+			sys.io.File.saveContent(getFilePath(name), text);
+			add(name);
+			onComplete(getFileUrl(name));
+		}).catchError(err -> onError('$err'));
+	}
+
 	public function setStorageLimit(bytes:Int) {
 		storageLimit = cast bytes;
 		storageLimit = storageLimit.limitMin(0);

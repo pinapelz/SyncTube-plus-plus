@@ -170,7 +170,21 @@ class Raw implements IPlayer {
 		}
 		if (isHls) hls = initHlsSource(video, url, hls);
 		restartControlsHider();
+		loadSubs(item);
+	}
 
+	/** Replaces subtitle tracks of current video with `item.subs`. **/
+	public function setSubs(item:VideoItem):Void {
+		if (video == null) return;
+		var i = video.children.length;
+		while (i-- > 0) {
+			final child = video.children[i];
+			if (child.nodeName == "TRACK") child.remove();
+		}
+		loadSubs(item);
+	}
+
+	function loadSubs(item:VideoItem):Void {
 		var subsUrl = item.subs ?? return;
 		if (subsUrl.length == 0) return;
 		if (subsUrl.startsWith("/")) {

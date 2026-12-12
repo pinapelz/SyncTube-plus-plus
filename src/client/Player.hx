@@ -100,6 +100,8 @@ class Player {
 		final queue = getEl("#queue");
 		queue.onclick = (e:MouseEvent) -> {
 			final btn:Element = cast e.target;
+			// edit form handles its own events
+			if (btn.closest(".qe_edit") != null) return;
 			final item = btn.parentElement.parentElement;
 			final i = Utils.getIndex(item.parentElement, item);
 			if (btn.classList.contains("qbtn-play")) {
@@ -130,9 +132,70 @@ class Player {
 					});
 				}
 			}
+			if (btn.classList.contains("qbtn-edit")) {
+				toggleEditForm(item, i);
+			}
 			if (btn.classList.contains("qbtn-delete")) {
 				main.removeVideoItem(item.querySelector(".qe_title").getAttribute("href"));
 			}
+		}
+	}
+
+	function toggleEditForm(itemEl:Element, pos:Int):Void {
+		final opened = itemEl.querySelector(".qe_edit");
+		if (opened != null) {
+			opened.remove();
+			return;
+		}
+		final item = videoList.getItem(pos) ?? return;
+		final form:js.html.FormElement = cast Utils.nodeFromString(
+			'<form class="qe_edit">
+				<input class="qe_edit_title" type="text" placeholder="${Lang.get("title")}">
+				<input class="qe_edit_subs" type="text" placeholder="${Lang.get("subtitlesUrlOptional")}">
+				<label class="qe_edit_cache"><input type="checkbox" checked> ${Lang.get("cacheSubsOnServer")}</label>
+				<span class="qe_edit_buttons">
+					<button type="submit">${Lang.get("save")}</button>
+					<button type="button" class="qe_edit_cancel">${Lang.get("cancel")}</button>
+				</span>
+			</form>'
+		);
+		final titleInput:InputElement = cast form.querySelector(".qe_edit_title");
+		final subsInput:InputElement = cast form.querySelector(".qe_edit_subs");
+		final cacheInput:InputElement = cast form.querySelector(".qe_edit_cache input");
+		titleInput.value = item.title;
+		subsInput.value = item.subs ?? "";
+		form.querySelector(".qe_edit_cancel").onclick = _ -> form.remove();
+		form.onsubmit = e -> {
+			e.preventDefault();
+			main.send({
+				type: EditVideo,
+				editVideo: {
+					url: item.url,
+					title: titleInput.value.trim(),
+					subs: subsInput.value.trim(),
+					cacheSubs: cacheInput.checked
+				}
+			});
+			form.remove();
+		}
+		itemEl.appendChild(form);
+		subsInput.focus();
+	}
+
+	public function editItem(url:String, title:Null<String>, subs:Null<String>):Void {
+		final pos = videoList.findIndex(item -> item.url == url);
+		if (pos == -1) return;
+		final item = videoList.getItem(pos);
+		if (title != null && title.length > 0) item.title = title;
+		final oldSubs = item.subs ?? "";
+		if (subs != null) item.subs = subs.length > 0 ? subs : null;
+
+		final el = findItemElement(url);
+		if (el != null) el.querySelector(".qe_title").textContent = item.title;
+		if (pos != videoList.pos) return;
+		updateTitle();
+		if (oldSubs != (item.subs ?? "") && player == rawPlayer) {
+			rawPlayer.setSubs(item);
 		}
 	}
 
@@ -481,6 +544,7 @@ class Player {
 					<button class="qbtn-play" title="${Lang.get("play")}"><ion-icon name="play"></ion-icon></button>
 					<button class="qbtn-next" title="${Lang.get("setNext")}"><ion-icon name="arrow-up"></ion-icon></button>
 					<button class="qbtn-tmp"><ion-icon></ion-icon></button>
+					<button class="qbtn-edit" title="${Lang.get("edit")}"><ion-icon name="create"></ion-icon></button>
 					<button class="qbtn-delete" title="${Lang.get("delete")}"><ion-icon name="close"></ion-icon></button>
 				</span>
 			</li>'

@@ -2619,6 +2619,10 @@ client_Main.prototype = {
 		case "Dump":
 			client_Utils.saveFile("dump.json","application/json",data.dump.data);
 			break;
+		case "EditVideo":
+			var edit = data.editVideo;
+			this.player.editItem(edit.url,edit.title,edit.subs);
+			break;
 		case "Flashback":
 			break;
 		case "GetTime":
@@ -2999,6 +3003,7 @@ client_Main.prototype = {
 		} else {
 			adminMenu.style.display = "none";
 		}
+		window.document.body.classList.toggle("is-admin",(this.personal.group & 8) != 0);
 		window.document.querySelector("#mediaurl-upload").style.display = (this.personal.group & 8) != 0 ? "" : "none";
 		var checkboxCache = window.document.querySelector("#cache-on-server");
 		checkboxCache.checked = (this.personal.group & 8) != 0 && checkboxCache.checked;
@@ -3745,6 +3750,9 @@ client_Player.prototype = {
 		var _gthis = this;
 		window.document.querySelector("#queue").onclick = function(e) {
 			var btn = e.target;
+			if(btn.closest(".qe_edit") != null) {
+				return;
+			}
 			var item = btn.parentElement.parentElement;
 			var i = client_Utils.getIndex(item.parentElement,item);
 			if(btn.classList.contains("qbtn-play")) {
@@ -3760,10 +3768,73 @@ client_Player.prototype = {
 					_gthis.main.send({ type : "ToggleItemType", toggleItemType : { pos : i}});
 				}
 			}
+			if(btn.classList.contains("qbtn-edit")) {
+				_gthis.toggleEditForm(item,i);
+			}
 			if(btn.classList.contains("qbtn-delete")) {
 				_gthis.main.removeVideoItem(item.querySelector(".qe_title").getAttribute("href"));
 			}
 		};
+	}
+	,toggleEditForm: function(itemEl,pos) {
+		var _gthis = this;
+		var opened = itemEl.querySelector(".qe_edit");
+		if(opened != null) {
+			opened.remove();
+			return;
+		}
+		var item;
+		var tmp = this.videoList.items[pos];
+		if(tmp != null) {
+			item = tmp;
+		} else {
+			return;
+		}
+		var form = client_Utils.nodeFromString("<form class=\"qe_edit\">\n\t\t\t\t<input class=\"qe_edit_title\" type=\"text\" placeholder=\"" + Lang.get("title") + "\">\n\t\t\t\t<input class=\"qe_edit_subs\" type=\"text\" placeholder=\"" + Lang.get("subtitlesUrlOptional") + "\">\n\t\t\t\t<label class=\"qe_edit_cache\"><input type=\"checkbox\" checked> " + Lang.get("cacheSubsOnServer") + "</label>\n\t\t\t\t<span class=\"qe_edit_buttons\">\n\t\t\t\t\t<button type=\"submit\">" + Lang.get("save") + "</button>\n\t\t\t\t\t<button type=\"button\" class=\"qe_edit_cancel\">" + Lang.get("cancel") + "</button>\n\t\t\t\t</span>\n\t\t\t</form>");
+		var titleInput = form.querySelector(".qe_edit_title");
+		var subsInput = form.querySelector(".qe_edit_subs");
+		var cacheInput = form.querySelector(".qe_edit_cache input");
+		titleInput.value = item.title;
+		var tmp = item.subs;
+		subsInput.value = tmp != null ? tmp : "";
+		form.querySelector(".qe_edit_cancel").onclick = function(_) {
+			form.remove();
+		};
+		form.onsubmit = function(e) {
+			e.preventDefault();
+			_gthis.main.send({ type : "EditVideo", editVideo : { url : item.url, title : StringTools.trim(titleInput.value), subs : StringTools.trim(subsInput.value), cacheSubs : cacheInput.checked}});
+			form.remove();
+		};
+		itemEl.appendChild(form);
+		subsInput.focus();
+	}
+	,editItem: function(url,title,subs) {
+		var pos = this.videoList.findIndex(function(item) {
+			return item.url == url;
+		});
+		if(pos == -1) {
+			return;
+		}
+		var item = this.videoList.items[pos];
+		if(title != null && title.length > 0) {
+			item.title = title;
+		}
+		var tmp = item.subs;
+		if(subs != null) {
+			item.subs = subs.length > 0 ? subs : null;
+		}
+		var el = this.findItemElement(url);
+		if(el != null) {
+			el.querySelector(".qe_title").textContent = item.title;
+		}
+		if(pos != this.videoList.pos) {
+			return;
+		}
+		this.updateTitle();
+		var tmp1 = item.subs;
+		if((tmp != null ? tmp : "") != (tmp1 != null ? tmp1 : "") && this.player == this.rawPlayer) {
+			this.rawPlayer.setSubs(item);
+		}
 	}
 	,toggleAllItemTypes: function(pos) {
 		this.main.send({ type : "ToggleItemType", toggleItemType : { pos : pos, all : true}});
@@ -3887,7 +3958,7 @@ client_Player.prototype = {
 			return _gthis.isAudioTrackLoaded = true;
 		};
 		this.audioTrack.onerror = function(e) {
-			haxe_Log.trace(e,{ fileName : "src/client/Player.hx", lineNumber : 255, className : "client.Player", methodName : "setExternalAudioTrack"});
+			haxe_Log.trace(e,{ fileName : "src/client/Player.hx", lineNumber : 318, className : "client.Player", methodName : "setExternalAudioTrack"});
 			_gthis.audioTrack.oncanplay = null;
 			_gthis.audioTrack.onerror = null;
 			_gthis.isAudioTrackLoaded = false;
@@ -4107,7 +4178,7 @@ client_Player.prototype = {
 		var duration = item.playerType == "IframeType" ? "" : this.duration(item.duration);
 		var author = StringTools.htmlEscape(item.author,true);
 		var isIncomplete = item.isIncomplete == true;
-		var itemEl = client_Utils.nodeFromString("<li class=\"queue_entry info" + (isIncomplete ? " queue_incomplete" : "") + "\" title=\"" + Lang.get("addedBy") + ": " + author + "\">\n\t\t\t\t" + (isIncomplete ? "<div class=\"qe_progress\"></div>" : "") + "<header>\n\t\t\t\t\t<span class=\"qe_time\">" + duration + "</span>\n\t\t\t\t\t<h4><a class=\"qe_title\" href=\"" + url + "\" target=\"_blank\">" + StringTools.htmlEscape(item.title) + "</a></h4>\n\t\t\t\t\t<small class=\"qe_author\">" + Lang.get("addedBy") + ": " + author + "</small>\n\t\t\t\t</header>\n\t\t\t\t<span class=\"controls\">\n\t\t\t\t\t<button class=\"qbtn-play\" title=\"" + Lang.get("play") + "\"><ion-icon name=\"play\"></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-next\" title=\"" + Lang.get("setNext") + "\"><ion-icon name=\"arrow-up\"></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-tmp\"><ion-icon></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-delete\" title=\"" + Lang.get("delete") + "\"><ion-icon name=\"close\"></ion-icon></button>\n\t\t\t\t</span>\n\t\t\t</li>");
+		var itemEl = client_Utils.nodeFromString("<li class=\"queue_entry info" + (isIncomplete ? " queue_incomplete" : "") + "\" title=\"" + Lang.get("addedBy") + ": " + author + "\">\n\t\t\t\t" + (isIncomplete ? "<div class=\"qe_progress\"></div>" : "") + "<header>\n\t\t\t\t\t<span class=\"qe_time\">" + duration + "</span>\n\t\t\t\t\t<h4><a class=\"qe_title\" href=\"" + url + "\" target=\"_blank\">" + StringTools.htmlEscape(item.title) + "</a></h4>\n\t\t\t\t\t<small class=\"qe_author\">" + Lang.get("addedBy") + ": " + author + "</small>\n\t\t\t\t</header>\n\t\t\t\t<span class=\"controls\">\n\t\t\t\t\t<button class=\"qbtn-play\" title=\"" + Lang.get("play") + "\"><ion-icon name=\"play\"></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-next\" title=\"" + Lang.get("setNext") + "\"><ion-icon name=\"arrow-up\"></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-tmp\"><ion-icon></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-edit\" title=\"" + Lang.get("edit") + "\"><ion-icon name=\"create\"></ion-icon></button>\n\t\t\t\t\t<button class=\"qbtn-delete\" title=\"" + Lang.get("delete") + "\"><ion-icon name=\"close\"></ion-icon></button>\n\t\t\t\t</span>\n\t\t\t</li>");
 		this.videoList.addItem(item,atEnd);
 		this.setItemElementType(itemEl,item.isTemp);
 		if(atEnd) {
@@ -4479,7 +4550,7 @@ client_Player.prototype = {
 			}
 		};
 		http.onError = function(msg) {
-			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 756, className : "client.Player", methodName : "skipAd"});
+			haxe_Log.trace(msg,{ fileName : "src/client/Player.hx", lineNumber : 820, className : "client.Player", methodName : "skipAd"});
 		};
 		http.request();
 	}
@@ -5131,6 +5202,22 @@ client_players_Raw.prototype = {
 			this.hls = this.initHlsSource(this.video,url,this.hls);
 		}
 		this.restartControlsHider();
+		this.loadSubs(item);
+	}
+	,setSubs: function(item) {
+		if(this.video == null) {
+			return;
+		}
+		var i = this.video.children.length;
+		while(i-- > 0) {
+			var child = this.video.children[i];
+			if(child.nodeName == "TRACK") {
+				child.remove();
+			}
+		}
+		this.loadSubs(item);
+	}
+	,loadSubs: function(item) {
 		var subsUrl;
 		var tmp = item.subs;
 		if(tmp != null) {

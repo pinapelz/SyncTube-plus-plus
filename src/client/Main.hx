@@ -811,6 +811,10 @@ class Main {
 			case ToggleItemType:
 				player.toggleItemType(data.toggleItemType.pos);
 
+			case EditVideo:
+				final edit = data.editVideo;
+				player.editItem(edit.url, edit.title, edit.subs);
+
 			case ClearChat:
 				clearChat();
 
@@ -971,6 +975,8 @@ class Main {
 		final adminMenu = getEl("#adminMenu");
 		if (isAdmin()) adminMenu.style.display = "";
 		else adminMenu.style.display = "none";
+
+		document.body.classList.toggle("is-admin", isAdmin());
 
 		final uploadBtn = getEl("#mediaurl-upload");
 		uploadBtn.style.display = isAdmin() ? "" : "none";

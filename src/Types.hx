@@ -278,6 +278,13 @@ typedef WsEvent = {
 		pos:Int,
 		?all:Bool
 	},
+	/** Admin-only edit of an existing playlist item, identified by `url`. **/
+	?editVideo:{
+		url:String,
+		?title:String,
+		?subs:String,
+		?cacheSubs:Bool
+	},
 	?updatePlaylist:{
 		videoList:Array<VideoItem>
 	},
@@ -318,6 +325,7 @@ enum abstract WsEventType(String) {
 	var PlayItem;
 	var SetNextItem;
 	var ToggleItemType;
+	var EditVideo;
 	var ClearChat;
 	var ClearPlaylist;
 	var ShufflePlaylist;
